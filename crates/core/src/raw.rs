@@ -50,6 +50,14 @@ impl RawValue {
             }
             return Ok(());
         }
+        if let RawValue::Real(number) = self
+            && !number.is_finite()
+        {
+            return Err(Error::invalid(format!(
+                "{} cannot store a non-finite number",
+                column.name
+            )));
+        }
         let affinity = affinity(&column.kind);
         let accepted = match (affinity, self) {
             (Affinity::Integer, RawValue::Integer(_)) => true,
@@ -82,7 +90,12 @@ impl RawValue {
                 text.parse::<i64>()
                     .map_err(|_| Error::invalid(format!("{text:?} is not a 64-bit integer")))?,
             ),
-            RawValue::Real(number) => Value::Real(*number),
+            RawValue::Real(number) => {
+                if !number.is_finite() {
+                    return Err(Error::invalid("real values must be finite"));
+                }
+                Value::Real(*number)
+            }
             RawValue::Text(text) => Value::Text(text.clone()),
             RawValue::Blob(_) => return Err(Error::invalid("blob columns are read-only")),
         })
@@ -183,10 +196,11 @@ impl SaveSession {
         if let Some(text) = search {
             let conditions: Vec<String> = columns
                 .iter()
-                .map(|column| format!("CAST({} AS TEXT) LIKE ?", quote(&column.name)))
+                .map(|column| format!("CAST({} AS TEXT) LIKE ? ESCAPE '\\'", quote(&column.name)))
                 .collect();
             where_clause = format!(" WHERE {}", conditions.join(" OR "));
-            let pattern = format!("%{text}%");
+            let escaped = escape_like(text);
+            let pattern = format!("%{escaped}%");
             values = columns
                 .iter()
                 .map(|_| rusqlite::types::Value::Text(pattern.clone()))
@@ -391,6 +405,17 @@ fn affinity(kind: &str) -> Affinity {
     }
 }
 
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Quote an SQLite identifier. Names come from the schema, but quoting keeps
 /// odd table names safe and makes the generated SQL readable.
 fn quote(identifier: &str) -> String {
@@ -414,6 +439,20 @@ mod tests {
     fn blobs_are_not_writable() {
         let blob = RawValue::Blob("AA==".into());
         assert!(blob.to_sql().is_err());
+    }
+
+    #[test]
+    fn non_finite_reals_are_rejected() {
+        assert!(RawValue::Real(f64::NAN).to_sql().is_err());
+        assert!(RawValue::Real(f64::INFINITY).to_sql().is_err());
+        assert!(RawValue::Real(f64::NEG_INFINITY).to_sql().is_err());
+        assert!(RawValue::Real(1.5).to_sql().is_ok());
+    }
+
+    #[test]
+    fn like_wildcards_are_escaped() {
+        assert_eq!(escape_like("ACC_HEAD"), r"ACC\_HEAD");
+        assert_eq!(escape_like(r"100%\ok"), r"100\%\\ok");
     }
 
     #[test]

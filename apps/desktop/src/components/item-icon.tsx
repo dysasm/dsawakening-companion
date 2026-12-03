@@ -40,11 +40,11 @@ export function ItemIcon({
       <div
         aria-hidden
         className={cn(
-          'flex shrink-0 items-center justify-center rounded-md border border-white/5 bg-gradient-to-br font-heading font-semibold',
+          'flex shrink-0 items-center justify-center rounded-md border border-white/5 bg-linear-to-br font-heading font-semibold',
           tone,
           className,
         )}
-        style={{ width: size, height: size, fontSize: Math.max(10, size * 0.32) }}
+        style={{ ...style, width: size, height: size, fontSize: Math.max(10, size * 0.32) }}
       >
         {item.nameEn.replace(/^(The|A|An)\s+/i, '').charAt(0) || '?'}
       </div>

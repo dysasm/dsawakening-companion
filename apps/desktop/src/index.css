@@ -53,6 +53,7 @@
 }
 
 :root {
+  color-scheme: light;
   /* The game's menu orange, the one accent: the current page, what changed,
      what a hero has reached. Everything else is neutral. */
   --brand: oklch(0.63 0.19 42);
@@ -89,6 +90,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --brand: oklch(0.72 0.17 48);
   --brand-foreground: oklch(0.99 0 0);
   --background: oklch(0.145 0 0);
@@ -159,14 +161,14 @@
 }
 
 @theme {
-  --animate-indeterminate: indeterminate 1.6s ease-in-out infinite;
+  --animate-indeterminate: indeterminate 1.4s ease-in-out infinite;
 
   @keyframes indeterminate {
     from {
-      left: -35%;
+      transform: translateX(-100%);
     }
     to {
-      left: 100%;
+      transform: translateX(300%);
     }
   }
 }

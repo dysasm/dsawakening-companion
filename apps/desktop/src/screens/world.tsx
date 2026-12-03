@@ -1,7 +1,18 @@
 import { Crosshair, Map as MapIcon, Minus, Plus, Route, Undo2 } from 'lucide-react';
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ConfirmButton, EmptyPanel } from '@/components/common';
-import { RichText } from '@/components/game-text';
+import { RichText, stripRichText } from '@/components/game-text';
 import { ItemIcon } from '@/components/item-icon';
 import { PageHeader } from '@/components/page';
 import { RewardChips } from '@/components/quests-dialog';
@@ -17,8 +28,16 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Label } from '@/components/ui/label';
 import { Popover, PopoverAnchor, PopoverArrow, PopoverContent } from '@/components/ui/popover';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { gameText } from '@/lib/game';
 import { formatNumber, itemName, useApp } from '@/lib/store';
 import type {
   ChestLock,
@@ -112,14 +131,12 @@ const GRADE_DOT: Record<string, string> = {
 
 /**
  * How far north of its point the game draws a warp point's and a statue's
- * marker, in world units (DLayerMap's WayPointCorrectionDistance and
- * StatueCorrectionDistance), so that the pin's tip, not its middle, is on the
- * place. Every other marker is centred on its point.
+ * marker, in world units, so that the pin's tip sits on the place.
  */
 const MARK_LIFT: Partial<Record<Layer, number>> = { waypoint: 1900, statue: 2700 };
 
 /** A name written on the map, where it falls on the image. */
-interface Label {
+interface LabelEntry {
   key: string;
   kind: MapLabel['kind'];
   text: string;
@@ -135,13 +152,6 @@ interface QuestPlace {
   down: number;
 }
 
-/**
- * The game's world map writes the regions' names while zoomed out and the
- * areas' names once zoomed in, never both (WorldMapHideChapterName and
- * WorldMapHideAreaName: zoom level 1). Measured on in-game screenshots, that
- * switch comes at about 200,000 world units across the screen's height, so
- * the map shows area names once its shorter side spans less than that.
- */
 const AREA_NAMES_BELOW = 200_000;
 
 /** What the game's map shows around each world's capture: Orbis's sea, Belos's sky. */
@@ -237,8 +247,8 @@ export function WorldScreen() {
   const undoLast = useApp((state) => state.undoLast);
   const completeQuest = useApp((state) => state.completeQuest);
   const chestLoot = useApp((state) => state.chestLoot);
-  // A chest's loot is read before its card opens, so the card opens at its full size.
-  const [loot, setLoot] = useState<{ id: number; draws: LootDraw[] } | null>(null);
+  // `draws === null` means the lookup failed; absent entry means still loading.
+  const [loot, setLoot] = useState<{ id: number; draws: LootDraw[] | null } | null>(null);
   const [layers, setLayers] = useState<Set<Layer>>(() => new Set(['waypoint', 'statue', 'legacy', 'tower', 'dungeon']));
   const [show, setShow] = useState<Show>('all');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -248,13 +258,15 @@ export function WorldScreen() {
   const [showNames, setShowNames] = useState(true);
   const busy = pending !== null;
 
-  // The worlds the editor has a map image of: Orbis, and Belos once the story reaches it.
-  const mapped = world?.worlds.filter((entry) => entry.map && MAPS[`../assets/world-map-${entry.id}.webp`]) ?? [];
+  const mapped = useMemo(
+    () => world?.worlds.filter((entry) => entry.map && MAPS[`../assets/world-map-${entry.id}.webp`]) ?? [],
+    [world],
+  );
   const shown = mapped.find((entry) => entry.id === worldId) ?? mapped[0] ?? null;
   const map = shown?.map ?? null;
+
   const places = useMemo(() => {
     if (!world || !shown || !map) return [];
-    // Each place against the file, as a source-control view marks modified files.
     const saved = worldSaved
       ? new Map(placesOf(worldSaved, shown.id, map).map((place) => [place.key, place.done]))
       : null;
@@ -263,8 +275,26 @@ export function WorldScreen() {
       unsaved: saved?.has(place.key) === true && saved.get(place.key) !== place.done,
     }));
   }, [world, worldSaved, shown, map]);
+
+  // Pre-index places by layer so layer counters and bulk actions do not re-scan thousands of places per render.
+  const layerStats = useMemo(() => {
+    const byLayer = new Map<Layer, { all: Place[]; done: number }>();
+    for (const place of places) {
+      let bucket = byLayer.get(place.layer);
+      if (!bucket) {
+        bucket = { all: [], done: 0 };
+        byLayer.set(place.layer, bucket);
+      }
+      bucket.all.push(place);
+      if (place.done) bucket.done += 1;
+    }
+    return byLayer;
+  }, [places]);
+
   const regions = useMemo(() => world?.regions.filter((region) => region.world === shown?.id) ?? [], [world, shown]);
-  const labels = useMemo<Label[]>(
+  const regionById = useMemo(() => new Map(regions.map((region) => [region.id, region])), [regions]);
+
+  const labels = useMemo<LabelEntry[]>(
     () =>
       world && shown && map
         ? world.labels
@@ -272,12 +302,13 @@ export function WorldScreen() {
             .map((label, index) => ({
               key: `l${index}`,
               kind: label.kind,
-              text: language === 'fr' ? label.name.fr : label.name.en,
+              text: gameText(label.name, language),
               ...onMap(map, label.x, label.y),
             }))
         : [],
     [world, shown, map, language],
   );
+
   const quests = useMemo<QuestPlace[]>(
     () =>
       world && shown && map
@@ -287,20 +318,7 @@ export function WorldScreen() {
         : [],
     [world, shown, map],
   );
-  const selected = places.find((place) => place.key === selectedKey) ?? null;
-  const selectedQuest = quests.find((place) => place.key === selectedKey) ?? null;
-  const selectedChest = selected?.chest?.id ?? null;
-  useEffect(() => {
-    if (selectedChest === null) return;
-    let live = true;
-    void chestLoot(selectedChest).then((draws) => {
-      if (live) setLoot({ id: selectedChest, draws });
-    });
-    return () => {
-      live = false;
-    };
-  }, [selectedChest, chestLoot]);
-  const chestDraws = selectedChest !== null && loot?.id === selectedChest ? loot.draws : null;
+
   const visible = useMemo(
     () =>
       places.filter(
@@ -308,8 +326,47 @@ export function WorldScreen() {
       ),
     [layers, places, show],
   );
+
+  // Only keep the selection active if its marker is currently visible on the map.
+  const selected = useMemo(
+    () => (selectedKey ? (visible.find((place) => place.key === selectedKey) ?? null) : null),
+    [selectedKey, visible],
+  );
+  const selectedQuest = useMemo(
+    () => (selectedKey && showQuests ? (quests.find((place) => place.key === selectedKey) ?? null) : null),
+    [quests, selectedKey, showQuests],
+  );
+  const effectiveSelectedKey = selected?.key ?? selectedQuest?.key ?? null;
+
+  const selectedChest = selected?.chest?.id ?? null;
+  const selectedChestHasLoot = selected?.chest?.loot ?? false;
+  useEffect(() => {
+    if (selectedChest === null || !selectedChestHasLoot) return;
+    let live = true;
+    void chestLoot(selectedChest).then((draws) => {
+      if (live) setLoot({ id: selectedChest, draws });
+    });
+    return () => {
+      live = false;
+    };
+  }, [selectedChest, selectedChestHasLoot, chestLoot]);
+
+  // undefined = still loading, null = error, LootDraw[] = loaded (empty if chest has no loot table).
+  const chestDraws: LootDraw[] | null | undefined =
+    selectedChest === null
+      ? undefined
+      : !selectedChestHasLoot
+        ? []
+        : loot?.id === selectedChest
+          ? loot.draws
+          : undefined;
+
   const player =
     world?.player && map && world.player.world === shown?.id ? onMap(map, world.player.x, world.player.y) : null;
+
+  const handleSelect = useCallback((key: string | null) => {
+    setSelectedKey(key);
+  }, []);
 
   if (!save) return null;
   if (!world) {
@@ -337,8 +394,9 @@ export function WorldScreen() {
     );
   }
 
-  const name = (text: GameText) => (language === 'fr' ? text.fr : text.en);
-  const warpPoints = places.filter((place) => place.layer === 'waypoint');
+  const warpBucket = layerStats.get('waypoint');
+  const warpPoints = warpBucket?.all ?? [];
+  const warpTodoCount = warpPoints.length - (warpBucket?.done ?? 0);
 
   function toggleLayer(layer: Layer): void {
     setLayers((current) => {
@@ -351,8 +409,7 @@ export function WorldScreen() {
 
   /**
    * Whether a place's unsaved change is the latest edit. Undo then puts the
-   * save back exactly as it was, taking back what the change handed out, so
-   * switching the place back is allowed whatever the settings say.
+   * save back exactly as it was, taking back what the change handed out.
    */
   function revertible(place: Place): boolean {
     const last = lastEdit?.world;
@@ -368,9 +425,6 @@ export function WorldScreen() {
     );
   }
 
-  // Doing a place hands out its reward when the settings say so. Switching
-  // back the latest unsaved change undoes it exactly; undoing anything else
-  // is only offered when the settings allow it, and keeps what it gave.
   function apply(target: Place[], done: boolean): void {
     const only = target.length === 1 ? target[0] : undefined;
     if (only && only.done !== done && revertible(only)) {
@@ -383,13 +437,15 @@ export function WorldScreen() {
     else if (allowUndo) void undoWorldPlaces(edit.kind, edit.ids);
   }
 
+  const worldName = gameText(shown.name, language);
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="World map"
         description={
           <>
-            {name(shown.name)} as the game's world map draws it, with every warp point, Statue of Organa, Eona's Legacy,
+            {worldName} as the game's world map draws it, with every warp point, Statue of Organa, Eona's Legacy,
             dungeon and chest and what this save has done, and the quests in progress where their current step leads.
             Click a marker to change it; drag to move, scroll to zoom.
           </>
@@ -397,7 +453,7 @@ export function WorldScreen() {
         actions={
           <ConfirmButton
             title="Activate every warp point?"
-            description={`Activates the ${warpPoints.filter((place) => !place.done).length} warp points of ${shown.name.en} not activated yet, so you can travel to any of them. ${
+            description={`Activates the ${formatNumber(warpTodoCount)} warp ${warpTodoCount === 1 ? 'point' : 'points'} of ${worldName} not activated yet, so you can travel to any of them. ${
               grantRewards
                 ? 'Each gives 100 Mercenary Crew Grade EXP, as in the game.'
                 : 'Rewards are off in Settings, so they give nothing.'
@@ -405,7 +461,7 @@ export function WorldScreen() {
             confirmLabel="Activate all"
             variant="outline"
             size="sm"
-            disabled={busy || warpPoints.every((place) => place.done)}
+            disabled={busy || warpTodoCount === 0}
             onConfirm={() => apply(warpPoints, true)}
           >
             <Route />
@@ -416,9 +472,8 @@ export function WorldScreen() {
 
       <div className="flex flex-wrap items-center gap-1.5">
         {LAYERS.map(({ layer, label, mark }) => {
-          const all = places.filter((place) => place.layer === layer);
-          if (all.length === 0) return null;
-          const done = all.filter((place) => place.done).length;
+          const bucket = layerStats.get(layer);
+          if (!bucket || bucket.all.length === 0) return null;
           const on = layers.has(layer);
           return (
             <button
@@ -438,7 +493,7 @@ export function WorldScreen() {
               )}
               {label}
               <span className="numeric text-muted-foreground">
-                {formatNumber(done)}/{formatNumber(all.length)}
+                {formatNumber(bucket.done)}/{formatNumber(bucket.all.length)}
               </span>
             </button>
           );
@@ -474,43 +529,42 @@ export function WorldScreen() {
             Place names
           </button>
         )}
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {mapped.length > 1 && (
-            <div className="flex gap-1 rounded-lg bg-muted/60 p-0.5">
+            <ToggleGroup
+              type="single"
+              size="sm"
+              variant="outline"
+              spacing={0}
+              value={String(shown.id)}
+              onValueChange={(value) => {
+                if (!value) return;
+                setWorldId(Number(value));
+                setSelectedKey(null);
+                setRegionId(null);
+              }}
+              aria-label="World"
+            >
               {mapped.map((entry) => (
-                <Button
-                  key={entry.id}
-                  size="xs"
-                  variant={entry.id === shown.id ? 'secondary' : 'ghost'}
-                  onClick={() => {
-                    setWorldId(entry.id);
-                    setSelectedKey(null);
-                    setRegionId(null);
-                  }}
-                >
-                  {name(entry.name)}
-                </Button>
+                <ToggleGroupItem key={entry.id} value={String(entry.id)}>
+                  {gameText(entry.name, language)}
+                </ToggleGroupItem>
               ))}
-            </div>
+            </ToggleGroup>
           )}
-          <div className="flex gap-1 rounded-lg bg-muted/60 p-0.5">
-            {(
-              [
-                ['all', 'All'],
-                ['todo', 'Not done'],
-                ['done', 'Done'],
-              ] as const
-            ).map(([value, label]) => (
-              <Button
-                key={value}
-                size="xs"
-                variant={show === value ? 'secondary' : 'ghost'}
-                onClick={() => setShow(value)}
-              >
-                {label}
-              </Button>
-            ))}
-          </div>
+          <ToggleGroup
+            type="single"
+            size="sm"
+            variant="outline"
+            spacing={0}
+            value={show}
+            onValueChange={(value) => value && setShow(value as Show)}
+            aria-label="Filter places by status"
+          >
+            <ToggleGroupItem value="all">All</ToggleGroupItem>
+            <ToggleGroupItem value="todo">Not done</ToggleGroupItem>
+            <ToggleGroupItem value="done">Done</ToggleGroupItem>
+          </ToggleGroup>
         </div>
       </div>
 
@@ -527,10 +581,10 @@ export function WorldScreen() {
                 onComplete={() => void completeQuest(selectedQuest.quest.id)}
                 onClose={() => setSelectedKey(null)}
               />
-            ) : selected && (selectedChest === null || chestDraws !== null) ? (
+            ) : selected ? (
               <PlaceCard
                 place={selected}
-                regionName={regions.find((region) => region.id === selected.region)?.name ?? null}
+                regionName={selected.region !== null ? (regionById.get(selected.region)?.name ?? null) : null}
                 language={language}
                 busy={busy}
                 grantRewards={grantRewards}
@@ -550,11 +604,12 @@ export function WorldScreen() {
           quests={showQuests ? quests : []}
           worldSize={map.size}
           player={player}
-          selectedKey={selectedKey}
+          language={language}
+          selectedKey={effectiveSelectedKey}
           focus={regionId}
-          onSelect={setSelectedKey}
+          onSelect={handleSelect}
         />
-        <div className="scroll-thin flex max-h-[max(420px,calc(100svh-17.5rem))] min-h-0 flex-col gap-3 overflow-y-auto">
+        <ScrollArea className="max-h-[max(420px,calc(100svh-17.5rem))] min-h-0">
           <RegionList
             regions={regions}
             places={places}
@@ -563,10 +618,13 @@ export function WorldScreen() {
             busy={busy}
             grantRewards={grantRewards}
             allowUndo={allowUndo}
-            onSelect={(id) => setRegionId((current) => (current === id ? null : id))}
+            onSelect={(id) => {
+              setRegionId((current) => (current === id ? null : id));
+              setSelectedKey(null);
+            }}
             onApply={apply}
           />
-        </div>
+        </ScrollArea>
       </div>
     </div>
   );
@@ -574,15 +632,31 @@ export function WorldScreen() {
 
 // -------------------------------------------------------------------- map
 
-/** Map units (one = the map image's side) drawn as this many stage pixels. */
 const STAGE = 1000;
-/**
- * How far the map zooms: until one pixel of the map image covers two screen
- * pixels, about as far as the game's own closest zoom, past which the image
- * only blurs; and at least to four times the whole map.
- */
 const IMAGE_ZOOM = 2;
 const MIN_MAX_ZOOM = 4;
+const PAN_MARGIN = 80;
+
+function clampPan(
+  x: number,
+  y: number,
+  scale: number,
+  stageWidth: number,
+  stageHeight: number,
+  viewWidth: number,
+  viewHeight: number,
+): { x: number; y: number } {
+  const scaledW = stageWidth * scale;
+  const scaledH = stageHeight * scale;
+  const minX = Math.min(PAN_MARGIN - scaledW, (viewWidth - scaledW) / 2);
+  const maxX = Math.max(viewWidth - PAN_MARGIN, (viewWidth - scaledW) / 2);
+  const minY = Math.min(PAN_MARGIN - scaledH, (viewHeight - scaledH) / 2);
+  const maxY = Math.max(viewHeight - PAN_MARGIN, (viewHeight - scaledH) / 2);
+  return {
+    x: Math.min(maxX, Math.max(minX, x)),
+    y: Math.min(maxY, Math.max(minY, y)),
+  };
+}
 
 function MapView({
   image,
@@ -593,6 +667,7 @@ function MapView({
   quests,
   worldSize,
   player,
+  language,
   selectedKey,
   card,
   focus,
@@ -602,27 +677,28 @@ function MapView({
   backdrop: string;
   places: Place[];
   visible: Place[];
-  labels: Label[];
+  labels: LabelEntry[];
   quests: QuestPlace[];
-  /** The map image's side in world units, which sets when area names show. */
   worldSize: number;
   player: { across: number; down: number } | null;
+  language: string;
   selectedKey: string | null;
-  /** The selected marker's card, shown beside it on the map. */
   card: ReactNode;
-  /** A region to zoom to. */
   focus: number | null;
   onSelect: (key: string | null) => void;
 }) {
-  const viewport = useRef<HTMLDivElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
-  /** The zoom and pan; `whole` while it shows the whole map, which a resize keeps. */
-  const view = useRef({ scale: 1, x: 0, y: 0, fit: 1, whole: true });
-  /** A press on the map: where it was, whether it became a drag, and the marker under it. */
-  const drag = useRef<{ x: number; y: number; moved: boolean; place: string | null } | null>(null);
+  const viewport = useRef<HTMLDivElement | null>(null);
+  const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
+  const setViewport = useCallback((node: HTMLDivElement | null) => {
+    viewport.current = node;
+    setBoundary(node);
+  }, []);
 
-  // The drawn area: the image and every place, some of which the game's
-  // capture leaves just outside it.
+  const stage = useRef<HTMLDivElement>(null);
+  const view = useRef({ scale: 1, x: 0, y: 0, fit: 1, whole: true });
+  const drag = useRef<{ pointerId: number; x: number; y: number; moved: boolean; place: string | null } | null>(null);
+  const repositionRaf = useRef<number | null>(null);
+
   const frame = useMemo(() => {
     let a0 = 0;
     let a1 = 1;
@@ -639,81 +715,107 @@ function MapView({
   }, [places]);
   const width = (frame.a1 - frame.a0) * STAGE;
   const height = (frame.d1 - frame.d0) * STAGE;
-  // Each edit reloads the places; the view must not jump back when it does,
-  // so the callbacks below read the latest frame from here.
-  /** The map image's width in pixels, which sets how far it zooms. */
   const pixels = useRef(4096);
   const maxScale = useCallback(
     (fit: number) => Math.max(fit * MIN_MAX_ZOOM, (pixels.current / STAGE) * IMAGE_ZOOM),
     [],
   );
-  const latest = useRef({ frame, width, height, places, worldSize });
-  latest.current = { frame, width, height, places, worldSize };
+
+  const latest = useRef({ frame, width, height, places, worldSize, hasCard: selectedKey !== null });
+  useLayoutEffect(() => {
+    latest.current = { frame, width, height, places, worldSize, hasCard: selectedKey !== null };
+  }, [frame, width, height, places, worldSize, selectedKey]);
+
+  // Cancel any pending popover-reposition animation frame on unmount.
+  useEffect(() => {
+    return () => {
+      if (repositionRaf.current !== null) cancelAnimationFrame(repositionRaf.current);
+    };
+  }, []);
 
   const draw = useCallback(() => {
     const { scale, x, y } = view.current;
     const element = stage.current;
     const box = viewport.current;
-    if (!element || !box) return;
+    if (!element || !box || scale <= 0 || box.clientWidth === 0 || box.clientHeight === 0) return;
     element.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
     element.style.setProperty('--inv', String(1 / scale));
-    // Which names the map writes: the regions' zoomed out, the areas' zoomed in.
     const span = (Math.min(box.clientWidth, box.clientHeight) / (scale * STAGE)) * latest.current.worldSize;
     element.dataset.zoom = span < AREA_NAMES_BELOW ? 'near' : 'far';
+    // Reposition an open popover while panning/zooming without running an idle 60fps rAF loop.
+    if (latest.current.hasCard && repositionRaf.current === null) {
+      repositionRaf.current = requestAnimationFrame(() => {
+        repositionRaf.current = null;
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
   }, []);
 
   /** Shows a box of map units [a0, a1] × [d0, d1] as large as it fits. */
   const show = useCallback(
     (a0: number, a1: number, d0: number, d1: number, whole = false) => {
       const box = viewport.current;
-      if (!box) return;
-      const { frame, width, height } = latest.current;
-      const fit = Math.min(box.clientWidth / width, box.clientHeight / height);
-      const boxWidth = (a1 - a0) * STAGE;
-      const boxHeight = (d1 - d0) * STAGE;
+      if (!box || box.clientWidth === 0 || box.clientHeight === 0) return;
+      const { frame: currentFrame, width: stageW, height: stageH } = latest.current;
+      const fit = Math.min(box.clientWidth / stageW, box.clientHeight / stageH);
+      if (fit <= 0) return;
+      const boxWidth = Math.max(1, (a1 - a0) * STAGE);
+      const boxHeight = Math.max(1, (d1 - d0) * STAGE);
       const wanted = Math.min(box.clientWidth / boxWidth, box.clientHeight / boxHeight);
       const scale = Math.min(maxScale(fit), Math.max(fit, wanted));
-      const centerX = ((a0 + a1) / 2 - frame.a0) * STAGE;
-      const centerY = ((d0 + d1) / 2 - frame.d0) * STAGE;
-      view.current = {
-        fit,
+      const centerX = ((a0 + a1) / 2 - currentFrame.a0) * STAGE;
+      const centerY = ((d0 + d1) / 2 - currentFrame.d0) * STAGE;
+      const clamped = clampPan(
+        box.clientWidth / 2 - centerX * scale,
+        box.clientHeight / 2 - centerY * scale,
         scale,
-        x: box.clientWidth / 2 - centerX * scale,
-        y: box.clientHeight / 2 - centerY * scale,
-        whole,
-      };
+        stageW,
+        stageH,
+        box.clientWidth,
+        box.clientHeight,
+      );
+      view.current = { fit, scale, x: clamped.x, y: clamped.y, whole };
       draw();
     },
     [draw, maxScale],
   );
-  // The whole map is the map image; the few places past its edge stay a drag away.
   const fitAll = useCallback(() => show(0, 1, 0, 1, true), [show]);
 
   useEffect(() => {
     const box = viewport.current;
     if (!box) return;
     const observer = new ResizeObserver(() => {
-      // Keep the zoom the user chose; refit only the whole map.
-      if (view.current.whole) fitAll();
-      else {
-        const { width, height } = latest.current;
-        view.current.fit = Math.min(box.clientWidth / width, box.clientHeight / height);
+      if (box.clientWidth === 0 || box.clientHeight === 0) return;
+      if (view.current.whole) {
+        fitAll();
+      } else {
+        const { width: stageW, height: stageH } = latest.current;
+        const fit = Math.min(box.clientWidth / stageW, box.clientHeight / stageH);
+        if (fit <= 0) return;
+        const scale = Math.min(maxScale(fit), Math.max(fit, view.current.scale));
+        const clamped = clampPan(
+          view.current.x,
+          view.current.y,
+          scale,
+          stageW,
+          stageH,
+          box.clientWidth,
+          box.clientHeight,
+        );
+        view.current = { ...view.current, fit, scale, x: clamped.x, y: clamped.y };
+        draw();
       }
     });
     observer.observe(box);
     return () => observer.disconnect();
-  }, [fitAll]);
+  }, [draw, fitAll, maxScale]);
 
-  // Show the whole map, or zoom to a region chosen in the list.
   useEffect(() => {
     const inRegion = focus === null ? [] : latest.current.places.filter((place) => place.region === focus);
     if (inRegion.length === 0) {
       fitAll();
       return;
     }
-    // A few of a region's places can sit far from the rest (seven chests lie
-    // in the sea off the map's west edge), so the zoom leaves out the outer
-    // twentieth on each side of a large region.
     const span = (values: number[]): [number, number] => {
       const sorted = [...values].sort((a, b) => a - b);
       const cut = sorted.length >= 20 ? Math.floor(sorted.length * 0.05) : 0;
@@ -727,15 +829,27 @@ function MapView({
 
   const zoomAt = useCallback(
     (factor: number, pointX: number, pointY: number) => {
+      const box = viewport.current;
       const current = view.current;
+      if (!box || box.clientWidth === 0 || box.clientHeight === 0 || current.scale <= 0) return;
       const scale = Math.min(maxScale(current.fit), Math.max(current.fit, current.scale * factor));
       const ratio = scale / current.scale;
+      const { width: stageW, height: stageH } = latest.current;
+      const clamped = clampPan(
+        pointX - (pointX - current.x) * ratio,
+        pointY - (pointY - current.y) * ratio,
+        scale,
+        stageW,
+        stageH,
+        box.clientWidth,
+        box.clientHeight,
+      );
       view.current = {
         ...current,
         whole: false,
         scale,
-        x: pointX - (pointX - current.x) * ratio,
-        y: pointY - (pointY - current.y) * ratio,
+        x: clamped.x,
+        y: clamped.y,
       };
       draw();
     },
@@ -747,9 +861,18 @@ function MapView({
     const box = viewport.current;
     if (!box) return;
     const onWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0) return;
       event.preventDefault();
+      const rawDelta =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? event.deltaY * 16
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? event.deltaY * box.clientHeight
+            : event.deltaY;
+      const clampedDelta = Math.max(-240, Math.min(240, rawDelta));
+      const factor = Math.exp(-clampedDelta * 0.002);
       const rect = box.getBoundingClientRect();
-      zoomAt(event.deltaY < 0 ? 1.25 : 0.8, event.clientX - rect.left, event.clientY - rect.top);
+      zoomAt(factor, event.clientX - rect.left - box.clientLeft, event.clientY - rect.top - box.clientTop);
     };
     box.addEventListener('wheel', onWheel, { passive: false });
     return () => box.removeEventListener('wheel', onWheel);
@@ -760,48 +883,56 @@ function MapView({
     if (box) zoomAt(factor, box.clientWidth / 2, box.clientHeight / 2);
   }
 
-  const position = (across: number, down: number) => ({
-    left: (across - frame.a0) * STAGE,
-    top: (down - frame.d0) * STAGE,
-  });
+  const leftOf = (across: number) => (across - frame.a0) * STAGE;
+  const topOf = (down: number) => (down - frame.d0) * STAGE;
 
   return (
     <div
-      ref={viewport}
+      ref={setViewport}
       role="application"
       aria-label="World map"
       className="relative h-[max(420px,calc(100svh-17.5rem))] cursor-grab touch-none overflow-hidden rounded-xl border select-none active:cursor-grabbing"
       style={{ backgroundColor: backdrop }}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        // A press drags or selects; it does not move the keyboard focus, so a
-        // clicked marker shows no focus outline.
+        if (event.button !== 0 || drag.current !== null) return;
         event.preventDefault();
-        // Pointer capture sends the release to the map, so note the marker now.
         const place = (event.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place ?? null;
-        drag.current = { x: event.clientX, y: event.clientY, moved: false, place };
+        drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, moved: false, place };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
         const start = drag.current;
-        if (!start) return;
+        if (!start || start.pointerId !== event.pointerId) return;
         const dx = event.clientX - start.x;
         const dy = event.clientY - start.y;
         if (!start.moved && Math.hypot(dx, dy) < 4) return;
         start.moved = true;
-        view.current = { ...view.current, x: view.current.x + dx, y: view.current.y + dy, whole: false };
+        const box = viewport.current;
+        if (box) {
+          const { width: stageW, height: stageH } = latest.current;
+          const clamped = clampPan(
+            view.current.x + dx,
+            view.current.y + dy,
+            view.current.scale,
+            stageW,
+            stageH,
+            box.clientWidth,
+            box.clientHeight,
+          );
+          view.current = { ...view.current, x: clamped.x, y: clamped.y, whole: false };
+        }
         start.x = event.clientX;
         start.y = event.clientY;
         draw();
       }}
-      onPointerUp={() => {
+      onPointerUp={(event) => {
         const start = drag.current;
+        if (!start || start.pointerId !== event.pointerId) return;
         drag.current = null;
-        // A click, not a drag: select the marker it was on, or clear the selection.
-        if (start && !start.moved) onSelect(start.place);
+        if (!start.moved) onSelect(start.place);
       }}
-      onPointerCancel={() => {
-        drag.current = null;
+      onPointerCancel={(event) => {
+        if (drag.current?.pointerId === event.pointerId) drag.current = null;
       }}
     >
       <MarkerFilters />
@@ -815,7 +946,7 @@ function MapView({
             alt=""
             draggable={false}
             className="pointer-events-none absolute max-w-none"
-            style={{ ...position(0, 0), width: STAGE, height: STAGE }}
+            style={{ left: leftOf(0), top: topOf(0), width: STAGE, height: STAGE }}
           />
         )}
         {labels.map((label) => (
@@ -829,43 +960,57 @@ function MapView({
                 : 'hidden text-lg group-data-[zoom=near]/stage:block',
             )}
             style={{
-              ...position(label.across, label.down),
+              left: leftOf(label.across),
+              top: topOf(label.down),
               transform: 'translate(-50%, -50%) scale(var(--inv))',
-              // The game's label sits on a soft dark-green glow (Gradation_13 tinted #113D31).
               textShadow: '0 0 8px rgb(17 61 49 / 0.85), 0 0 3px rgb(17 61 49 / 0.9), 0 1px 1px rgb(0 0 0 / 0.4)',
             }}
           >
             {label.text}
           </span>
         ))}
-        {visible.map((place) => (
-          <Marker
-            key={place.key}
-            place={place}
-            selected={place.key === selectedKey}
-            style={position(place.across, place.down)}
-            onSelect={onSelect}
-            card={place.key === selectedKey ? card : null}
-            boundary={viewport.current}
-          />
-        ))}
-        {quests.map((place) => (
-          <QuestMarker
-            key={place.key}
-            place={place}
-            selected={place.key === selectedKey}
-            style={position(place.across, place.down)}
-            onSelect={onSelect}
-            card={place.key === selectedKey ? card : null}
-            boundary={viewport.current}
-          />
-        ))}
+        {visible.map((place) => {
+          const isSelected = place.key === selectedKey;
+          return (
+            <Marker
+              key={place.key}
+              place={place}
+              language={language}
+              selected={isSelected}
+              left={leftOf(place.across)}
+              top={topOf(place.down)}
+              onSelect={onSelect}
+              card={isSelected ? card : null}
+              boundary={boundary}
+            />
+          );
+        })}
+        {quests.map((place) => {
+          const isSelected = place.key === selectedKey;
+          return (
+            <QuestMarker
+              key={place.key}
+              place={place}
+              language={language}
+              selected={isSelected}
+              left={leftOf(place.across)}
+              top={topOf(place.down)}
+              onSelect={onSelect}
+              card={isSelected ? card : null}
+              boundary={boundary}
+            />
+          );
+        })}
         {player && (
           <span
             role="img"
             aria-label="You are here"
             className="pointer-events-none absolute z-20 size-4 rounded-full border-2 border-white bg-red-500 shadow-[0_0_0_4px_rgb(239_68_68/0.35)]"
-            style={{ ...position(player.across, player.down), transform: 'translate(-50%, -50%) scale(var(--inv))' }}
+            style={{
+              left: leftOf(player.across),
+              top: topOf(player.down),
+              transform: 'translate(-50%, -50%) scale(var(--inv))',
+            }}
           />
         )}
       </div>
@@ -873,15 +1018,30 @@ function MapView({
         className="absolute right-2.5 bottom-2.5 flex flex-col gap-1"
         onPointerDown={(event) => event.stopPropagation()}
       >
-        <Button size="icon-sm" variant="secondary" aria-label="Zoom in" onClick={() => zoomCenter(1.5)}>
-          <Plus />
-        </Button>
-        <Button size="icon-sm" variant="secondary" aria-label="Zoom out" onClick={() => zoomCenter(1 / 1.5)}>
-          <Minus />
-        </Button>
-        <Button size="icon-sm" variant="secondary" aria-label="Show the whole map" onClick={fitAll}>
-          <Crosshair />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="icon-sm" variant="secondary" aria-label="Zoom in" onClick={() => zoomCenter(1.5)}>
+              <Plus />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="left">Zoom in</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="icon-sm" variant="secondary" aria-label="Zoom out" onClick={() => zoomCenter(1 / 1.5)}>
+              <Minus />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="left">Zoom out</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="icon-sm" variant="secondary" aria-label="Show the whole map" onClick={fitAll}>
+              <Crosshair />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="left">Show the whole map</TooltipContent>
+        </Tooltip>
       </div>
     </div>
   );
@@ -892,23 +1052,27 @@ function markOf(place: Place): string {
   return place.layer === 'chest' || !place.done ? place.layer : `${place.layer}-done`;
 }
 
-function Marker({
+const Marker = memo(function Marker({
   place,
+  language,
   selected,
-  style,
+  left,
+  top,
   onSelect,
   card,
   boundary,
 }: {
   place: Place;
+  language: string;
   selected: boolean;
-  style: { left: number; top: number };
+  left: number;
+  top: number;
   onSelect: (key: string | null) => void;
   card: ReactNode;
   boundary: HTMLElement | null;
 }) {
   const transform = `translate(-50%, -50%) scale(calc(var(--inv) * ${place.chest && selected ? 1.35 : 1}))`;
-  // The mouse selects through the map's press handling; this is for the keyboard.
+  const placeName = gameText(place.name, language);
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -923,15 +1087,16 @@ function Marker({
           type="button"
           data-place={place.key}
           onKeyDown={onKeyDown}
-          aria-label={`${place.name.en}${place.done ? ', opened' : ''}`}
-          title={`${place.name.en}${place.done ? ' (opened)' : ''}`}
+          aria-label={`${placeName}${place.done ? ', opened' : ''}`}
+          title={`${placeName}${place.done ? ' (opened)' : ''}`}
           className={cn(
             'absolute size-2.5 rounded-full ring-1 ring-black/45 transition-opacity outline-none focus-visible:ring-2 focus-visible:ring-white',
             place.unsaved && 'ring-2 ring-brand',
             selected && 'z-10 ring-2 ring-white',
           )}
           style={{
-            ...style,
+            left,
+            top,
             transform,
             opacity: place.done && !place.unsaved ? 0.35 : 1,
             backgroundColor: GRADE_DOT[place.chest.grade] ?? GRADE_DOT.normal,
@@ -946,22 +1111,20 @@ function Marker({
         type="button"
         data-place={place.key}
         onKeyDown={onKeyDown}
-        aria-label={`${place.name.en}${place.done ? '' : ', not done'}${place.unsaved ? ', not saved' : ''}`}
-        title={place.unsaved ? `${place.name.en} (not saved)` : place.name.en}
+        aria-label={`${placeName}${place.done ? '' : ', not done'}${place.unsaved ? ', not saved' : ''}`}
+        title={place.unsaved ? `${placeName} (not saved)` : placeName}
         className={cn(
           'absolute z-[1] grid size-11 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white',
           selected && 'z-10',
         )}
-        style={{ ...style, transform }}
+        style={{ left, top, transform }}
       >
-        {/* The game's own marker, about as large on screen as the game draws it (DUWG_MapPointIcon:
-          an 85-unit box at 1.3×), periwinkle once done and grey before, on its solid rim. */}
         <MarkerArt src={markImage(markOf(place))} selected={selected} pin={place.layer in MARK_LIFT} />
         {place.unsaved && <UnsavedDot className="absolute top-0.5 right-0.5" />}
       </button>
     </WithCard>
   );
-}
+});
 
 /** The mark of an unsaved change, in the colour the status bar and the Save button use for one. */
 function UnsavedDot({ className }: { className?: string }) {
@@ -976,11 +1139,6 @@ function UnsavedDot({ className }: { className?: string }) {
   );
 }
 
-/**
- * A marker's icon with a soft shadow. Selected, it grows a little (about the
- * tip of a pin) and is cut out in white along its own shape, with a dark edge
- * outside (the `marker-selected` filter in MapView).
- */
 function MarkerArt({ src, selected, pin = false }: { src: string | undefined; selected: boolean; pin?: boolean }) {
   return (
     <img
@@ -996,12 +1154,6 @@ function MarkerArt({ src, selected, pin = false }: { src: string | undefined; se
   );
 }
 
-/**
- * The selected marker's outline, from the icon's own alpha: its opaque body
- * and rim grown by 2.3 px in white and by 3.3 px in the rim's dark green,
- * over a deeper shadow. The faint outer shade is left out, so the outline
- * follows the icon instead of its square.
- */
 function MarkerFilters() {
   return (
     <svg aria-hidden width="0" height="0" className="pointer-events-none absolute">
@@ -1033,22 +1185,27 @@ function MarkerFilters() {
 }
 
 /** A quest in progress, with the game's mark for its kind, above every place as in the game. */
-function QuestMarker({
+const QuestMarker = memo(function QuestMarker({
   place,
+  language,
   selected,
-  style,
+  left,
+  top,
   onSelect,
   card,
   boundary,
 }: {
   place: QuestPlace;
+  language: string;
   selected: boolean;
-  style: { left: number; top: number };
+  left: number;
+  top: number;
   onSelect: (key: string | null) => void;
   card: ReactNode;
   boundary: HTMLElement | null;
 }) {
   const { quest } = place;
+  const questName = language === 'fr' ? quest.nameFr || quest.nameEn : quest.nameEn;
   return (
     <WithCard card={card} boundary={boundary} onClose={() => onSelect(null)}>
       <button
@@ -1060,25 +1217,23 @@ function QuestMarker({
             onSelect(place.key);
           }
         }}
-        aria-label={`${quest.nameEn}, step ${quest.step.id}`}
-        title={quest.nameEn}
+        aria-label={`${questName}, step ${quest.step.id}`}
+        title={questName}
         className={cn(
           'absolute z-[5] grid size-11 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white',
           selected && 'z-10',
         )}
-        style={{ ...style, transform: 'translate(-50%, -50%) scale(var(--inv))' }}
+        style={{ left, top, transform: 'translate(-50%, -50%) scale(var(--inv))' }}
       >
         <MarkerArt src={questImage(quest.mark)} selected={selected} />
       </button>
     </WithCard>
   );
-}
+});
 
 /**
  * The selected marker's card, in a popover pointing at it from the side with
- * the most room inside the map. It follows the marker while the map pans and
- * zooms, hides when the marker leaves the map, and closes with Escape or its
- * Close button; a click on the map elsewhere selects or clears as usual.
+ * the most room inside the map.
  */
 function WithCard({
   card,
@@ -1101,18 +1256,21 @@ function WithCard({
         sideOffset={14}
         collisionBoundary={boundary ?? undefined}
         collisionPadding={8}
-        updatePositionStrategy="always"
         hideWhenDetached
         onOpenAutoFocus={(event) => event.preventDefault()}
-        onInteractOutside={(event) => event.preventDefault()}
+        onInteractOutside={(event) => {
+          // Clicks inside the map viewport are handled by onPointerUp; clicks outside close the card.
+          if (boundary && event.target instanceof Node && boundary.contains(event.target)) {
+            event.preventDefault();
+            return;
+          }
+          onClose();
+        }}
         onEscapeKeyDown={onClose}
-        // React passes events up through the portal to the map, which would drag or deselect.
         onPointerDown={(event) => event.stopPropagation()}
-        // A fixed height limit: one that waits for the placement (Radix's available height) arrives a
-        // frame late, and the card would visibly snap shorter after opening.
-        className="scroll-thin max-h-[min(32rem,calc(100svh-19rem))] w-80 gap-0 overflow-y-auto p-0"
+        className="w-80 gap-0 overflow-hidden p-0"
       >
-        {card}
+        <ScrollArea className="max-h-[min(32rem,calc(100svh-19rem))]">{card}</ScrollArea>
         <PopoverArrow width={14} height={7} className="-my-px" />
       </PopoverContent>
     </Popover>
@@ -1138,14 +1296,15 @@ function QuestCard({
   onClose: () => void;
 }) {
   const { quest } = place;
-  const category = CATEGORIES.find(([value]) => value === quest.category)?.[1] ?? quest.category;
-  const step = quest.step.text ? (language === 'fr' ? quest.step.text.fr : quest.step.text.en) : null;
+  const category = CATEGORIES.find(([value]) => value === quest.category)?.[1] ?? quest.category.replaceAll('_', ' ');
+  const step = quest.step.text ? gameText(quest.step.text, language) : null;
+  const questName = language === 'fr' ? quest.nameFr || quest.nameEn : quest.nameEn;
   return (
     <section className="p-4">
       <div className="flex items-start gap-3">
         <img src={questImage(quest.mark)} alt="" className="size-8 shrink-0" />
         <div className="min-w-0 flex-1">
-          <h2 className="font-semibold">{language === 'fr' ? quest.nameFr : quest.nameEn}</h2>
+          <h2 className="font-semibold">{questName}</h2>
           <p className="text-xs text-muted-foreground">
             {category} · <span className="numeric">#{quest.id}</span>
           </p>
@@ -1160,10 +1319,11 @@ function QuestCard({
           {quest.steps > 0 && ` of ${quest.steps}`}:{' '}
         </span>
         {step ? <RichText text={step} /> : 'no text in the game data'}
+        {quest.step.count > 0 && <span className="numeric text-muted-foreground"> ({quest.step.count})</span>}
       </p>
       <div className="mt-3 space-y-1.5">
         <p className="text-xs font-medium text-muted-foreground">Rewards</p>
-        <RewardChips quest={quest.rewards} language={language} withCorpsExp />
+        <RewardChips quest={quest.rewards} language={language} withCorpsExp={grantRewards} />
       </div>
       {quest.rewards.blocked ? (
         <p className="mt-3 text-xs text-warn-strong">The editor cannot complete it: {quest.rewards.blocked}.</p>
@@ -1201,14 +1361,13 @@ function PlaceCard({
   busy: boolean;
   grantRewards: boolean;
   allowUndo: boolean;
-  /** Its unsaved change is the latest edit, which switching it back undoes exactly. */
   revertible: boolean;
-  /** A chest's loot table, read before its card opens. */
-  loot: LootDraw[] | null;
+  /** undefined = loading, null = error, LootDraw[] = loaded. */
+  loot: LootDraw[] | null | undefined;
   onSet: (done: boolean) => void;
   onClose: () => void;
 }) {
-  const name = (text: GameText) => (language === 'fr' ? text.fr : text.en);
+  const toggleId = useId();
   const statue = place.waypoint?.statue;
   const lines: ReactNode[] = [];
   const notes: string[] = [];
@@ -1237,9 +1396,11 @@ function PlaceCard({
   }
   const card = place.waypoint ?? place.dungeon;
   const picture = card?.picture ? PICTURES[`../assets/map-info-${card.picture}.webp`] : undefined;
-  // A restored statue and a lit Eona's Legacy read differently from before.
   const description = (place.done && card?.descriptionDone) || card?.description;
+  const descriptionText = description ? gameText(description, language) : null;
   const reward = rewardText(place, language);
+  const revertibleDone = revertible && place.done;
+  const revertibleUndone = revertible && !place.done;
   if (reward && !place.done) {
     notes.push(
       grantRewards
@@ -1247,16 +1408,18 @@ function PlaceCard({
         : 'Rewards are off in Settings, so activating gives nothing.',
     );
   }
-  if (revertible) {
+  if (revertibleDone) {
     notes.push('Not saved yet: switching it back takes back what it gave, as if it never happened.');
+  } else if (revertibleUndone) {
+    notes.push('Not saved yet: switching it back restores its previous state.');
   } else if (place.unsaved && !allowUndo) {
     notes.push('Not saved yet. Undo (Ctrl+Z) takes back the latest changes first, then this one.');
   } else if (place.done && !allowUndo && !place.chest) {
     notes.push('It stays this way: undoing progress is off in Settings.');
   }
+  const statueMissing = place.layer === 'statue' && !statue;
   return (
     <section>
-      {/* The picture the game's card shows for the place (World_MapInfo_*), its lower part fading out. */}
       {picture && <img src={picture} alt="" className="h-28 w-full object-cover object-top" />}
       <div className="p-4">
         <div className="flex items-start gap-3">
@@ -1270,10 +1433,10 @@ function PlaceCard({
             <img src={markImage(markOf({ ...place, done: true }))} alt="" className="size-8 shrink-0" />
           )}
           <div className="min-w-0 flex-1">
-            <h2 className="font-semibold">{name(place.name)}</h2>
+            <h2 className="font-semibold">{gameText(place.name, language)}</h2>
             <p className="text-xs text-muted-foreground">
-              {card?.area && `${name(card.area)} · `}
-              {regionName ? name(regionName) : 'Outside the counted regions'} ·{' '}
+              {card?.area && `${gameText(card.area, language)} · `}
+              {regionName ? gameText(regionName, language) : 'Outside the counted regions'} ·{' '}
               <span className="numeric">#{place.id}</span>
             </p>
             {place.unsaved && (
@@ -1286,9 +1449,9 @@ function PlaceCard({
             Close
           </Button>
         </div>
-        {description && (
-          <p className="mt-3 line-clamp-3 text-sm text-muted-foreground" title={name(description)}>
-            <RichText text={name(description)} />
+        {descriptionText && (
+          <p className="mt-3 line-clamp-3 text-sm text-muted-foreground" title={stripRichText(descriptionText)}>
+            <RichText text={descriptionText} />
           </p>
         )}
         {lines.length > 0 && (
@@ -1306,17 +1469,19 @@ function PlaceCard({
             busy={busy}
             grantRewards={grantRewards}
             allowUndo={allowUndo}
-            revertible={revertible}
+            revertibleDone={revertibleDone}
             draws={loot}
             onSet={onSet}
           />
         ) : (
           <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
-            <span id="world-place-toggle">{toggle}</span>
+            <Label htmlFor={toggleId} className="cursor-pointer font-normal">
+              {toggle}
+            </Label>
             <Switch
-              aria-labelledby="world-place-toggle"
+              id={toggleId}
               checked={place.done}
-              disabled={busy || (place.done && !allowUndo && !revertible)}
+              disabled={busy || statueMissing || (place.done && !allowUndo && !revertibleDone)}
               onCheckedChange={(value) => onSet(value)}
             />
           </div>
@@ -1331,22 +1496,15 @@ function PlaceCard({
   );
 }
 
-/** How many options of a long draw the card lists before "and N more". */
 const LOOT_OPTIONS = 4;
 
-/**
- * What a chest gives, draw by draw, as its loot table reads, and the button
- * that opens it. Opening rolls the loot the way the game does and hands it
- * out when rewards are on; an opened chest stays opened unless the settings
- * allow undoing progress.
- */
 function ChestContents({
   opened,
   language,
   busy,
   grantRewards,
   allowUndo,
-  revertible,
+  revertibleDone,
   draws,
   onSet,
 }: {
@@ -1355,9 +1513,8 @@ function ChestContents({
   busy: boolean;
   grantRewards: boolean;
   allowUndo: boolean;
-  revertible: boolean;
-  /** Its loot table, read before the card opens; null while it is read. */
-  draws: LootDraw[] | null;
+  revertibleDone: boolean;
+  draws: LootDraw[] | null | undefined;
   onSet: (done: boolean) => void;
 }) {
   const count = (min: number, max: number) =>
@@ -1367,8 +1524,13 @@ function ChestContents({
     <div className="mt-3 space-y-3">
       <div>
         <h3 className="text-xs font-medium text-muted-foreground">Inside</h3>
-        {draws === null ? (
-          <p className="mt-1 text-sm text-muted-foreground">Reading its loot…</p>
+        {draws === undefined ? (
+          <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+            <Spinner className="size-3.5" />
+            Reading its loot…
+          </div>
+        ) : draws === null ? (
+          <p className="mt-1 text-sm text-destructive">Could not read this chest's loot table.</p>
         ) : draws.length === 0 ? (
           <p className="mt-1 text-sm text-muted-foreground">Nothing.</p>
         ) : (
@@ -1410,7 +1572,7 @@ function ChestContents({
         )}
       </div>
       {opened ? (
-        revertible ? (
+        revertibleDone ? (
           <>
             <Button variant="outline" className="w-full" disabled={busy} onClick={() => onSet(false)}>
               Undo opening
@@ -1471,16 +1633,33 @@ function RegionList({
   onSelect: (id: number) => void;
   onApply: (places: Place[], done: boolean) => void;
 }) {
-  const name = (text: GameText) => (language === 'fr' ? text.fr : text.en);
-  // Doing many places at once that hand out rewards asks first.
   const [confirm, setConfirm] = useState<{
     title: string;
     description: string;
     label: string;
     target: Place[];
   } | null>(null);
+
+  // Pre-index places by region and layer so rendering all regions is O(N) total instead of O(R * M * N).
+  const indexed = useMemo(() => {
+    const byRegionLayer = new Map<string, Place[]>();
+    const unsavedByRegion = new Map<number, number>();
+    for (const place of places) {
+      if (place.region === null) continue;
+      if (place.unsaved) unsavedByRegion.set(place.region, (unsavedByRegion.get(place.region) ?? 0) + 1);
+      const key = `${place.region}:${place.layer}`;
+      let list = byRegionLayer.get(key);
+      if (!list) {
+        list = [];
+        byRegionLayer.set(key, list);
+      }
+      list.push(place);
+    }
+    return { byRegionLayer, unsavedByRegion };
+  }, [places]);
+
   return (
-    <section className="rounded-xl border bg-card/40">
+    <Card className="gap-0 overflow-hidden rounded-xl border bg-card/40 py-0 shadow-none ring-0">
       <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1488,8 +1667,9 @@ function RegionList({
             <AlertDialogDescription>{confirm?.description}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              disabled={busy}
               onClick={() => {
                 if (confirm) onApply(confirm.target, true);
                 setConfirm(null);
@@ -1511,15 +1691,16 @@ function RegionList({
         {regions.map((region) => {
           const done = region.missions.reduce((sum, mission) => sum + mission.done, 0);
           const total = region.missions.reduce((sum, mission) => sum + mission.total, 0);
-          const here = (layer: Layer) => places.filter((place) => place.layer === layer && place.region === region.id);
-          const unsavedHere = places.filter((place) => place.unsaved && place.region === region.id).length;
-          // Opening chests and activating warp points hand out rewards, so a whole region asks first.
+          const pct = total === 0 ? 0 : done >= total ? 100 : Math.floor((done / total) * 100);
+          const regionTitle = gameText(region.name, language);
+          const unsavedHere = indexed.unsavedByRegion.get(region.id) ?? 0;
+
           const ask = (target: Place[]): boolean => {
-            const left = target.filter((place) => !place.done).length;
+            const left = target.length;
             const layer = target[0]?.layer;
             if (layer === 'chest') {
               setConfirm({
-                title: `Open every chest in ${name(region.name)}?`,
+                title: `Open every chest in ${regionTitle}?`,
                 description: `Opens ${formatNumber(left)} ${left === 1 ? 'chest' : 'chests'}${
                   grantRewards
                     ? ' and adds their loot to the save, rolled the way the game rolls it.'
@@ -1530,12 +1711,24 @@ function RegionList({
               });
               return true;
             }
-            if (layer === 'waypoint' && grantRewards) {
+            if (layer === 'waypoint' && (grantRewards || !allowUndo)) {
               setConfirm({
-                title: `Activate the warp points of ${name(region.name)}?`,
-                description: `Activates ${formatNumber(left)} warp ${left === 1 ? 'point' : 'points'}; each gives 100 Mercenary Crew Grade EXP, as in the game.${
-                  allowUndo ? '' : ' Activated warp points stay activated.'
-                }`,
+                title: `Activate the warp points of ${regionTitle}?`,
+                description: `Activates ${formatNumber(left)} warp ${left === 1 ? 'point' : 'points'}${
+                  grantRewards
+                    ? '; each gives 100 Mercenary Crew Grade EXP, as in the game.'
+                    : '. Rewards are off in Settings, so they give nothing.'
+                }${allowUndo ? '' : ' Activated warp points stay activated.'}`,
+                label: `Complete ${formatNumber(left)}`,
+                target,
+              });
+              return true;
+            }
+            if (!allowUndo && left > 1) {
+              const label = LAYERS.find((entry) => entry.layer === layer)?.label.toLowerCase() ?? 'places';
+              setConfirm({
+                title: `Complete all ${label} in ${regionTitle}?`,
+                description: `Marks ${formatNumber(left)} ${label} done. Undoing progress is off in Settings, so they will stay done after saving.`,
                 label: `Complete ${formatNumber(left)}`,
                 target,
               });
@@ -1543,100 +1736,110 @@ function RegionList({
             }
             return false;
           };
+
           const open = selected === region.id;
           return (
             <li key={region.id} className={cn('border-l-2 border-transparent', open && 'border-l-brand bg-accent/40')}>
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => onSelect(region.id)}
-                className="block w-full px-4 py-2.5 text-left outline-none hover:bg-accent/40 focus-visible:bg-accent/40"
-              >
-                <span className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{name(region.name)}</span>
-                  {unsavedHere > 0 && (
-                    <span
-                      className="flex items-center gap-1 text-xs text-brand"
-                      title={`${unsavedHere} unsaved ${unsavedHere === 1 ? 'change' : 'changes'}`}
-                    >
-                      <UnsavedDot />
-                      <span className="numeric">{unsavedHere}</span>
+              <Collapsible open={open} onOpenChange={() => onSelect(region.id)}>
+                <CollapsibleTrigger asChild>
+                  <button
+                    type="button"
+                    className="block w-full px-4 py-2.5 text-left outline-none hover:bg-accent/40 focus-visible:bg-accent/40"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{regionTitle}</span>
+                      {unsavedHere > 0 && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="flex items-center gap-1 text-xs text-brand">
+                              <UnsavedDot />
+                              <span className="numeric">{unsavedHere}</span>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {unsavedHere} unsaved {unsavedHere === 1 ? 'change' : 'changes'}
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                      <span className="numeric text-xs text-muted-foreground">{pct}%</span>
                     </span>
-                  )}
-                  <span className="numeric text-xs text-muted-foreground">
-                    {total > 0 ? Math.round((done / total) * 100) : 0}%
-                  </span>
-                </span>
-                {!open && (
-                  <span className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                    {region.missions.map((mission) => (
-                      <span key={mission.kind} className={cn(mission.done === mission.total && 'text-foreground')}>
-                        {MISSIONS[mission.kind] ?? mission.kind}{' '}
-                        <span className="numeric">
-                          {mission.done}/{mission.total}
-                        </span>
+                    {!open && (
+                      <span className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                        {region.missions.map((mission) => (
+                          <span key={mission.kind} className={cn(mission.done === mission.total && 'text-foreground')}>
+                            {MISSIONS[mission.kind] ?? mission.kind}{' '}
+                            <span className="numeric">
+                              {mission.done}/{mission.total}
+                            </span>
+                          </span>
+                        ))}
                       </span>
-                    ))}
-                  </span>
-                )}
-              </button>
-              {open && (
-                // Each of the region's kinds of place: how many are done, and doing the rest.
-                <ul className="space-y-1 px-4 pb-3">
-                  {region.missions.map((mission) => {
-                    const step = STEPS[mission.kind];
-                    const target = step ? here(step.layer) : [];
-                    const left = target.filter((place) => !place.done);
-                    const doneHere = target.filter((place) => place.done);
-                    return (
-                      <li key={mission.kind} className="flex h-8 items-center gap-2 text-xs">
-                        <span className="grid size-6 shrink-0 place-items-center">
-                          {step?.layer === 'chest' ? (
-                            <span aria-hidden className="size-2.5 rounded-full bg-[#ffb02e] ring-1 ring-black/30" />
-                          ) : step ? (
-                            <img src={markImage(`${step.layer}-done`)} alt="" className="size-6" />
-                          ) : null}
-                        </span>
-                        <span
-                          className={cn(
-                            'min-w-0 flex-1 truncate',
-                            mission.done < mission.total && 'text-muted-foreground',
+                    )}
+                  </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <ul className="space-y-1 px-4 pb-3">
+                    {region.missions.map((mission) => {
+                      const step = STEPS[mission.kind];
+                      const target = step ? (indexed.byRegionLayer.get(`${region.id}:${step.layer}`) ?? []) : [];
+                      const actionable =
+                        step?.layer === 'statue' ? target.filter((place) => Boolean(place.waypoint?.statue)) : target;
+                      const left = actionable.filter((place) => !place.done);
+                      const doneHere = actionable.filter((place) => place.done);
+                      return (
+                        <li key={mission.kind} className="flex h-8 items-center gap-2 text-xs">
+                          <span className="grid size-6 shrink-0 place-items-center">
+                            {step?.layer === 'chest' ? (
+                              <span aria-hidden className="size-2.5 rounded-full bg-[#ffb02e] ring-1 ring-black/30" />
+                            ) : step ? (
+                              <img src={markImage(`${step.layer}-done`)} alt="" className="size-6" />
+                            ) : null}
+                          </span>
+                          <span
+                            className={cn(
+                              'min-w-0 flex-1 truncate',
+                              mission.done < mission.total && 'text-muted-foreground',
+                            )}
+                          >
+                            {MISSIONS[mission.kind] ?? mission.kind}
+                          </span>
+                          <span className="numeric text-muted-foreground">
+                            {mission.done}/{mission.total}
+                          </span>
+                          {step && left.length > 0 && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => {
+                                if (!ask(left)) onApply(left, true);
+                              }}
+                            >
+                              Complete
+                            </Button>
                           )}
-                        >
-                          {MISSIONS[mission.kind] ?? mission.kind}
-                        </span>
-                        <span className="numeric text-muted-foreground">
-                          {mission.done}/{mission.total}
-                        </span>
-                        {step && left.length > 0 && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() => {
-                              if (!ask(left)) onApply(left, true);
-                            }}
-                          >
-                            Complete
-                          </Button>
-                        )}
-                        {step && allowUndo && doneHere.length > 0 && (
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={`Undo ${MISSIONS[mission.kind] ?? mission.kind}`}
-                            title="Undo"
-                            disabled={busy}
-                            onClick={() => onApply(doneHere, false)}
-                          >
-                            <Undo2 />
-                          </Button>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+                          {step && allowUndo && doneHere.length > 0 && (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={`Undo ${MISSIONS[mission.kind] ?? mission.kind}`}
+                                  disabled={busy}
+                                  onClick={() => onApply(doneHere, false)}
+                                >
+                                  <Undo2 />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>Undo</TooltipContent>
+                            </Tooltip>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </CollapsibleContent>
+              </Collapsible>
             </li>
           );
         })}
@@ -1644,6 +1847,6 @@ function RegionList({
       <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
         Mini-games are counted but not changed here: winning one in game also spawns its chest.
       </p>
-    </section>
+    </Card>
   );
 }

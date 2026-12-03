@@ -2,7 +2,7 @@
 //! exposes. Every mutation marks the session dirty; nothing touches the
 //! encrypted file until the user saves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -146,14 +146,18 @@ impl<'a> Game<'a> {
             "SELECT USER_DBID, REGION_CID, SECTION_UID, POS_X, POS_Y, POS_Z,
                     CUR_STAMINA, REWARD_MAX_STAMINA, TITLE_CID,
                     LAST_LOGIN_TIME, LAST_LOGOUT_TIME, CREATE_DATE
-               FROM tb_user LIMIT 1",
-            [],
+               FROM tb_user WHERE USER_DBID=?",
+            params![self.user_id],
             |row| {
                 Ok(OverviewUser {
                     account_id: row.get(0)?,
                     region_cid: row.get(1)?,
                     section_uid: row.get(2)?,
-                    position: [row.get(3)?, row.get(4)?, row.get(5)?],
+                    position: [
+                        row.get::<_, f64>(3)?.round() as i64,
+                        row.get::<_, f64>(4)?.round() as i64,
+                        row.get::<_, f64>(5)?.round() as i64,
+                    ],
                     stamina: row.get(6)?,
                     max_stamina: row.get(7)?,
                     title_cid: row.get(8)?,
@@ -233,6 +237,11 @@ impl<'a> Game<'a> {
             .iter()
             .filter(|recipe| bit_is_set(&switch_bits, recipe.key / 64, recipe.key % 64))
             .count() as i64;
+        let quests_completed = if self.table_exists("tb_quest_complete")? {
+            count("SELECT count(*) FROM tb_quest_complete WHERE USER_DBID=?")?
+        } else {
+            count("SELECT count(*) FROM tb_completed_quest WHERE USER_DBID=?")?
+        };
         Ok(Counts {
             characters: count("SELECT count(*) FROM tb_character WHERE USER_DBID=?")?,
             currencies: count("SELECT count(*) FROM tb_currency WHERE USER_DBID=?")?,
@@ -248,7 +257,7 @@ impl<'a> Game<'a> {
             titles_total: self.catalog.titles().len() as i64,
             recipes_known,
             recipes_total: self.catalog.recipes().len() as i64,
-            quests_completed: count("SELECT count(*) FROM tb_completed_quest WHERE USER_DBID=?")?,
+            quests_completed,
         })
     }
 
@@ -293,8 +302,11 @@ impl<'a> Game<'a> {
     /// exam waits for.
     fn story(&self, grade: i64) -> Result<Story> {
         let growth = Growth::shared();
-        let complete = self.quest_ids("tb_quest_complete", "")?;
-        let held = self.quest_ids("tb_quest_hold", "")?;
+        let complete: HashSet<i64> = self
+            .quest_ids("tb_quest_complete", "")?
+            .into_iter()
+            .collect();
+        let held: HashSet<i64> = self.quest_ids("tb_quest_hold", "")?.into_iter().collect();
         let quests = growth.main_quests();
         let done = |id: i64| complete.contains(&id);
         let completed = quests.iter().filter(|quest| done(quest.id)).count() as i64;
@@ -363,6 +375,30 @@ impl<'a> Game<'a> {
     }
 
     pub fn set_adventure(&mut self, field: &str, value: i64) -> Result<()> {
+        if self.write_adventure_field(field, value)? {
+            self.touch();
+        }
+        Ok(())
+    }
+
+    /// Update several Mercenary Corps fields in one transaction and one undo step.
+    pub fn set_adventure_batch(&mut self, entries: &[(String, i64)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = false;
+        for (field, value) in entries {
+            changed |= self.write_adventure_field(field, *value)?;
+        }
+        transaction.commit()?;
+        if changed {
+            self.touch();
+        }
+        Ok(())
+    }
+
+    fn write_adventure_field(&self, field: &str, value: i64) -> Result<bool> {
         let (column, configured_max) = match field {
             // The grade follows the promotion quests recorded in
             // tb_quest_complete. Lowering it would contradict them, the
@@ -373,7 +409,7 @@ impl<'a> Game<'a> {
                     "the Mercenary Corps grade follows quest progress and is read-only",
                 ));
             }
-            "level" | "exp" => return self.set_corps_growth(field, value),
+            "level" | "exp" => return self.write_corps_growth(field, value),
             "playTime" => ("PLAY_TIME", MAX_PLAY_TIME),
             _ => return Err(Error::invalid(format!("unknown adventure field {field:?}"))),
         };
@@ -382,19 +418,24 @@ impl<'a> Game<'a> {
                 &format!("SELECT {column} FROM tb_advent_status WHERE USER_DBID=?"),
                 params![self.user_id],
             )?
-            .unwrap_or(0);
+            .ok_or_else(|| Error::invalid("this save has no tb_advent_status row"))?;
         let max = configured_max.max(current);
         if !(0..=max).contains(&value) {
             return Err(Error::invalid(format!(
                 "{field} must be between 0 and {max}"
             )));
         }
-        self.conn().execute(
+        if value == current {
+            return Ok(false);
+        }
+        let changed = self.conn().execute(
             &format!("UPDATE tb_advent_status SET {column}=? WHERE USER_DBID=?"),
             params![value, self.user_id],
         )?;
-        self.touch();
-        Ok(())
+        if changed != 1 {
+            return Err(Error::invalid("this save has no tb_advent_status row"));
+        }
+        Ok(true)
     }
 
     pub(crate) fn corps_status(&self) -> Result<(i64, i64)> {
@@ -411,7 +452,7 @@ impl<'a> Game<'a> {
 
     /// Corps level and EXP move together, like a hero's: setting the level
     /// writes the EXP that starts it, and EXP stays inside the level.
-    fn set_corps_growth(&mut self, field: &str, value: i64) -> Result<()> {
+    fn write_corps_growth(&self, field: &str, value: i64) -> Result<bool> {
         let (level, exp) = self.corps_status()?;
         let limits = corps_limits(level, exp);
         if field == "level" {
@@ -419,15 +460,18 @@ impl<'a> Game<'a> {
             if !(1..=max).contains(&value) {
                 return Err(Error::invalid(format!("level must be between 1 and {max}")));
             }
-            if value != level {
-                let start = growth::start_exp(Growth::shared().advent_exp(), value).unwrap_or(exp);
-                self.conn().execute(
-                    "UPDATE tb_advent_status SET ADV_LEVEL=?, ADV_EXP=? WHERE USER_DBID=?",
-                    params![value, start, self.user_id],
-                )?;
-                self.touch();
+            if value == level {
+                return Ok(false);
             }
-            return Ok(());
+            let start = growth::start_exp(Growth::shared().advent_exp(), value).unwrap_or(exp);
+            let changed = self.conn().execute(
+                "UPDATE tb_advent_status SET ADV_LEVEL=?, ADV_EXP=? WHERE USER_DBID=?",
+                params![value, start, self.user_id],
+            )?;
+            if changed != 1 {
+                return Err(Error::invalid("this save has no tb_advent_status row"));
+            }
+            return Ok(true);
         }
         if !(limits.exp_min..=limits.exp).contains(&value) {
             return Err(Error::invalid(format!(
@@ -435,12 +479,17 @@ impl<'a> Game<'a> {
                 limits.exp_min, limits.exp
             )));
         }
-        self.conn().execute(
+        if value == exp {
+            return Ok(false);
+        }
+        let changed = self.conn().execute(
             "UPDATE tb_advent_status SET ADV_EXP=? WHERE USER_DBID=?",
             params![value, self.user_id],
         )?;
-        self.touch();
-        Ok(())
+        if changed != 1 {
+            return Err(Error::invalid("this save has no tb_advent_status row"));
+        }
+        Ok(true)
     }
 
     // ------------------------------------------------------------------ quests
@@ -650,12 +699,12 @@ impl<'a> Game<'a> {
     /// the Mercenary Corps screen, and `tb_reward_step` records the last level
     /// claimed. Returns the levels gained.
     fn add_corps_exp(&self, exp: i64) -> Result<i64> {
-        if exp == 0 {
+        if exp <= 0 {
             return Ok(0);
         }
         let growth = Growth::shared();
         let (start_level, current) = self.corps_status()?;
-        let total = current + exp;
+        let total = current.saturating_add(exp);
         let cap = growth.region(REGION).max_advent_level;
         let mut level = start_level;
         while level < cap
@@ -663,9 +712,11 @@ impl<'a> Game<'a> {
         {
             level += 1;
         }
-        // At the cap the game refunds EXP past the level's start.
+        // At the cap the game refunds EXP past the level's start, without
+        // lowering a modded save that already held more.
         let stored = if level >= cap {
-            growth::start_exp(growth.advent_exp(), level).map_or(total, |start| total.min(start))
+            growth::start_exp(growth.advent_exp(), level)
+                .map_or(total, |start| total.min(start.max(current)))
         } else {
             total
         };
@@ -724,8 +775,11 @@ impl<'a> Game<'a> {
             return Ok(Vec::new());
         }
         let growth = Growth::shared();
-        let complete = self.quest_ids("tb_quest_complete", "")?;
-        let held = self.quest_ids("tb_quest_hold", "")?;
+        let complete: HashSet<i64> = self
+            .quest_ids("tb_quest_complete", "")?
+            .into_iter()
+            .collect();
+        let held: HashSet<i64> = self.quest_ids("tb_quest_hold", "")?.into_iter().collect();
         let (level, _) = self.corps_status()?;
         let mut started = Vec::new();
         let mut waiting: Vec<(i64, &growth::Quest)> = growth
@@ -779,26 +833,26 @@ impl<'a> Game<'a> {
             match reward_route(&item) {
                 RewardRoute::Currency => self.add_currency(*cid, *count, grant)?,
                 RewardRoute::Stack => {
+                    if *count <= 0 {
+                        continue;
+                    }
                     let current: i64 = self
                         .current_i64(
                             "SELECT STACK_CNT FROM tb_stackable_item WHERE USER_DBID=? AND ITEM_CID=?",
                             params![self.user_id, cid],
                         )?
                         .unwrap_or(0);
-                    let total = current + count;
                     let max = MAX_STACK.max(current);
-                    if total > max {
-                        return Err(Error::invalid(format!(
-                            "{} would reach {total}, above the stack limit of {max}",
-                            item.name_en
-                        )));
+                    let total = current.saturating_add(*count).min(max);
+                    let added = total - current;
+                    if added > 0 {
+                        self.conn().execute(
+                            "INSERT INTO tb_stackable_item (USER_DBID, ITEM_CID, STACK_CNT) VALUES (?,?,?)
+                             ON CONFLICT(USER_DBID, ITEM_CID) DO UPDATE SET STACK_CNT=excluded.STACK_CNT",
+                            params![self.user_id, cid, total],
+                        )?;
+                        note(&mut grant.granted, item, added);
                     }
-                    self.conn().execute(
-                        "INSERT INTO tb_stackable_item (USER_DBID, ITEM_CID, STACK_CNT) VALUES (?,?,?)
-                         ON CONFLICT(USER_DBID, ITEM_CID) DO UPDATE SET STACK_CNT=excluded.STACK_CNT",
-                        params![self.user_id, cid, total],
-                    )?;
-                    note(&mut grant.granted, item, *count);
                 }
                 RewardRoute::Mount => {
                     let owned: i64 = self.conn().query_row(
@@ -840,8 +894,10 @@ impl<'a> Game<'a> {
                     }
                 }
                 RewardRoute::Dish => {
-                    self.add_dish(*cid, *count)?;
-                    note(&mut grant.granted, item, *count);
+                    let added = self.add_dish(*cid, *count)?;
+                    if added > 0 {
+                        note(&mut grant.granted, item, added);
+                    }
                 }
                 RewardRoute::Equipment => {
                     for _ in 0..*count {
@@ -942,8 +998,11 @@ impl<'a> Game<'a> {
     }
 
     /// Adds to a dish's stack, or starts one with a game-style instance ID.
-    /// The game keeps one live row per dish.
-    fn add_dish(&self, cid: i64, count: i64) -> Result<()> {
+    /// The game keeps one live row per dish. Returns the amount actually added.
+    fn add_dish(&self, cid: i64, count: i64) -> Result<i64> {
+        if count <= 0 {
+            return Ok(0);
+        }
         let existing: Option<(i64, i64)> = self
             .conn()
             .query_row(
@@ -955,28 +1014,27 @@ impl<'a> Game<'a> {
             )
             .optional()?;
         if let Some((dbid, current)) = existing {
-            let total = current + count;
             let max = MAX_DISH.max(current);
-            if total > max {
-                return Err(Error::invalid(format!(
-                    "dish {cid} would reach {total}, above its limit of {max}"
-                )));
+            let total = current.saturating_add(count).min(max);
+            let added = total - current;
+            if added > 0 {
+                self.conn().execute(
+                    "UPDATE tb_cook_item SET STACK_CNT=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![total, self.user_id, dbid],
+                )?;
             }
-            self.conn().execute(
-                "UPDATE tb_cook_item SET STACK_CNT=? WHERE USER_DBID=? AND ITEM_DBID=?",
-                params![total, self.user_id, dbid],
-            )?;
-            return Ok(());
+            return Ok(added);
         }
+        let added = count.min(MAX_DISH);
         let dbid = self.mint_item_id("tb_cook_item")?;
         self.conn().execute(
             "INSERT INTO tb_cook_item
                 (USER_DBID, ITEM_DBID, ITEM_CID, SPECIAL_BUFF_CID1, SPECIAL_BUFF_CID2, STACK_CNT,
                  CREATED_DATE, DELETED_DATE)
              VALUES (?,?,?,0,0,?,CAST(strftime('%s','now','localtime') AS INTEGER),0)",
-            params![self.user_id, dbid, cid, count.min(MAX_DISH)],
+            params![self.user_id, dbid, cid, added],
         )?;
-        Ok(())
+        Ok(added)
     }
 
     /// Mints an item instance ID the way the game does: the prefix and a
@@ -988,44 +1046,51 @@ impl<'a> Game<'a> {
                     row.get(0)
                 })?;
         let low = now & 0xFFFF_FFFF;
-        for counter in 0..0x1000 {
-            let candidate = ((ITEM_ID_PREFIX + counter) << 32) | low;
-            let taken: i64 = self.conn().query_row(
-                &format!("SELECT count(*) FROM {table} WHERE ITEM_DBID=?"),
-                params![candidate],
-                |row| row.get(0),
-            )?;
-            if taken == 0 {
-                return Ok(candidate);
-            }
+        let min_id = (ITEM_ID_PREFIX << 32) | low;
+        let max_id = ((ITEM_ID_PREFIX + 0x1000) << 32) | low;
+        let highest: Option<i64> = self.conn().query_row(
+            &format!(
+                "SELECT MAX(ITEM_DBID) FROM {table}
+                      WHERE ITEM_DBID >= ? AND ITEM_DBID < ? AND (ITEM_DBID & 4294967295) = ?"
+            ),
+            params![min_id, max_id, low],
+            |row| row.get(0),
+        )?;
+        let counter = match highest {
+            None => 0,
+            Some(id) => (id >> 32) - ITEM_ID_PREFIX + 1,
+        };
+        if counter >= 0x1000 {
+            return Err(Error::invalid("could not allocate a free item id"));
         }
-        Err(Error::invalid("could not allocate a free item id"))
+        Ok(((ITEM_ID_PREFIX + counter) << 32) | low)
     }
 
     fn add_currency(&self, cid: i64, add: i64, grant: &mut RewardGrant) -> Result<()> {
+        if add <= 0 {
+            return Ok(());
+        }
         let current = self
             .current_i64(
                 "SELECT AMOUNT FROM tb_currency WHERE USER_DBID=? AND ITEM_CID=?",
                 params![self.user_id, cid],
             )?
             .unwrap_or(0);
-        let total = current + add;
         let max = currency_limit(cid).max(current);
-        if total > max {
-            return Err(Error::invalid(format!(
-                "currency {cid} would reach {total}, above its limit of {max}"
-            )));
+        let total = current.saturating_add(add).min(max);
+        let added = total - current;
+        if added > 0 {
+            self.conn().execute(
+                "INSERT INTO tb_currency (USER_DBID, ITEM_CID, AMOUNT) VALUES (?,?,?)
+                 ON CONFLICT(USER_DBID, ITEM_CID) DO UPDATE SET AMOUNT=excluded.AMOUNT",
+                params![self.user_id, cid, total],
+            )?;
+            note(
+                &mut grant.granted,
+                self.catalog.lookup_hint(cid, "currency"),
+                added,
+            );
         }
-        self.conn().execute(
-            "INSERT INTO tb_currency (USER_DBID, ITEM_CID, AMOUNT) VALUES (?,?,?)
-             ON CONFLICT(USER_DBID, ITEM_CID) DO UPDATE SET AMOUNT=excluded.AMOUNT",
-            params![self.user_id, cid, total],
-        )?;
-        note(
-            &mut grant.granted,
-            self.catalog.lookup_hint(cid, "currency"),
-            add,
-        );
         Ok(())
     }
 
@@ -1068,6 +1133,30 @@ impl<'a> Game<'a> {
     }
 
     pub fn set_currency(&mut self, cid: i64, amount: i64) -> Result<()> {
+        if self.write_currency(cid, amount)? {
+            self.touch();
+        }
+        Ok(())
+    }
+
+    /// Set several currency balances in one transaction and one undo step.
+    pub fn set_currencies_batch(&mut self, entries: &[(i64, i64)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = false;
+        for &(cid, amount) in entries {
+            changed |= self.write_currency(cid, amount)?;
+        }
+        transaction.commit()?;
+        if changed {
+            self.touch();
+        }
+        Ok(())
+    }
+
+    fn write_currency(&self, cid: i64, amount: i64) -> Result<bool> {
         let current = self
             .current_i64(
                 "SELECT AMOUNT FROM tb_currency WHERE USER_DBID=? AND ITEM_CID=?",
@@ -1080,12 +1169,14 @@ impl<'a> Game<'a> {
                 "currency must be between 0 and {max}"
             )));
         }
+        if amount == current {
+            return Ok(false);
+        }
         self.conn().execute(
             "UPDATE tb_currency SET AMOUNT=? WHERE USER_DBID=? AND ITEM_CID=?",
             params![amount, self.user_id, cid],
         )?;
-        self.touch();
-        Ok(())
+        Ok(true)
     }
 
     // -------------------------------------------------------------- inventory
@@ -1113,7 +1204,7 @@ impl<'a> Game<'a> {
         {
             let mut statement = self.conn().prepare(
                 "SELECT ITEM_DBID, ITEM_CID, STACK_CNT FROM tb_cook_item
-                  WHERE USER_DBID=? AND DELETED_DATE=0 ORDER BY ITEM_CID",
+                  WHERE USER_DBID=? AND COALESCE(DELETED_DATE, 0)=0 ORDER BY ITEM_CID",
             )?;
             let rows = statement.query_map(params![self.user_id], |row| {
                 Ok((
@@ -1147,8 +1238,9 @@ impl<'a> Game<'a> {
     }
 
     pub fn set_stack(&mut self, kind: &str, id: i64, count: i64) -> Result<()> {
-        self.write_stack(kind, id, count)?;
-        self.touch();
+        if self.write_stack(kind, id, count)? {
+            self.touch();
+        }
         Ok(())
     }
 
@@ -1159,22 +1251,26 @@ impl<'a> Game<'a> {
             return Ok(());
         }
         let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = false;
         for (kind, id, count) in entries {
-            self.write_stack(kind, *id, *count)?;
+            changed |= self.write_stack(kind, *id, *count)?;
         }
         transaction.commit()?;
-        self.touch();
+        if changed {
+            self.touch();
+        }
         Ok(())
     }
 
-    fn write_stack(&self, kind: &str, id: i64, count: i64) -> Result<()> {
+    fn write_stack(&self, kind: &str, id: i64, count: i64) -> Result<bool> {
         let current = match kind {
             "stackable" => self.current_i64(
                 "SELECT STACK_CNT FROM tb_stackable_item WHERE USER_DBID=? AND ITEM_CID=?",
                 params![self.user_id, id],
             )?,
             "cook" => self.current_i64(
-                "SELECT STACK_CNT FROM tb_cook_item WHERE USER_DBID=? AND ITEM_DBID=?",
+                "SELECT STACK_CNT FROM tb_cook_item
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND COALESCE(DELETED_DATE, 0)=0",
                 params![self.user_id, id],
             )?,
             _ => return Err(Error::invalid(format!("unknown stack kind {kind:?}"))),
@@ -1187,13 +1283,17 @@ impl<'a> Game<'a> {
                 "stack count must be between 0 and {max}"
             )));
         }
+        if count == current {
+            return Ok(false);
+        }
         let changed = match kind {
             "stackable" => self.conn().execute(
                 "UPDATE tb_stackable_item SET STACK_CNT=? WHERE USER_DBID=? AND ITEM_CID=?",
                 params![count, self.user_id, id],
             )?,
             "cook" => self.conn().execute(
-                "UPDATE tb_cook_item SET STACK_CNT=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                "UPDATE tb_cook_item SET STACK_CNT=?
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND COALESCE(DELETED_DATE, 0)=0",
                 params![count, self.user_id, id],
             )?,
             _ => unreachable!("kind was validated above"),
@@ -1201,7 +1301,7 @@ impl<'a> Game<'a> {
         if changed != 1 {
             return Err(Error::invalid("that stack is not present in this save"));
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn add_stackable(&mut self, cid: i64, count: i64) -> Result<()> {
@@ -1318,16 +1418,16 @@ impl<'a> Game<'a> {
         Growth::shared()
             .equipment_cids()
             .into_iter()
-            .map(|cid| self.catalog.lookup_hint(cid, "equipment"))
+            .map(|cid| self.catalog.lookup_hint(cid, "gear"))
             .collect()
     }
 
     /// Creates `count` new karma of each CID, as a chest would: level 1 and
     /// no breakthrough. Returns how many rows it made.
     pub fn create_karma(&mut self, entries: &[(i64, i64)]) -> Result<i64> {
-        let known = Growth::shared().karma_cids();
+        let growth = Growth::shared();
         for &(cid, count) in entries {
-            if !known.contains(&cid) {
+            if !growth.has_karma(cid) {
                 return Err(Error::invalid(format!("{cid} is not a karma the game has")));
             }
             if !(1..=MAX_CREATE).contains(&count) {
@@ -1419,9 +1519,10 @@ impl<'a> Game<'a> {
         })?;
         let rows = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         let cloth = self.worn_cloth()?;
+        let mut worn_by_hero = self.worn_all()?;
         let reward_max_stamina = self.reward_max_stamina()?;
         let data = GameData::shared();
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(rows.len());
         for mut character in rows {
             character.item = self.hero_item(character.cid, &cloth);
             character.costume_cid = cloth.get(&character.cid).copied();
@@ -1431,7 +1532,7 @@ impl<'a> Game<'a> {
                 character.bio = text_of(&hero.bio_en, &hero.bio_fr);
                 character.awaken = hero.awaken.clone();
             }
-            let (pieces, karma) = self.worn(character.cid)?;
+            let (pieces, karma) = worn_by_hero.remove(&character.cid).unwrap_or_default();
             character.stats = gamedata::hero_stats(
                 data,
                 &HeroInput {
@@ -1484,11 +1585,29 @@ impl<'a> Game<'a> {
             return Err(Error::invalid(message));
         }
         if field == "ascend" && value < current {
-            let needed = Growth::shared().stage_for_level(level);
+            let growth = Growth::shared();
+            let needed = growth.stage_for_level(level);
             if value < needed {
                 return Err(Error::invalid(format!(
                     "level {level} needs breakthrough {needed}; lower the level first"
                 )));
+            }
+            let mut stmt = self.conn().prepare(
+                "SELECT TYPE_VALUE, COALESCE(SLOT_LEVEL, 0) FROM tb_skill_growth
+                  WHERE USER_DBID=? AND CHARACTER_CID=?",
+            )?;
+            let skill_rows = stmt.query_map(params![self.user_id, cid], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in skill_rows {
+                let (type_value, slot_level) = row?;
+                if let Some(cap) = growth.skill_cap(type_value, value, SKILL_REGION)
+                    && slot_level > cap
+                {
+                    return Err(Error::invalid(format!(
+                        "skill level {slot_level} exceeds breakthrough {value}'s cap of {cap}; lower the skill first"
+                    )));
+                }
             }
         }
         if field == "level" {
@@ -1502,6 +1621,9 @@ impl<'a> Game<'a> {
                 )?;
                 self.touch();
             }
+            return Ok(());
+        }
+        if value == current {
             return Ok(());
         }
         self.conn().execute(
@@ -1531,11 +1653,19 @@ impl<'a> Game<'a> {
 
     /// The heroes the game hands out, each with whether this save has them.
     pub fn recruitable_heroes(&self) -> Result<Vec<HeroEntry>> {
-        let owned: HashMap<i64, i64> = self
-            .characters()?
-            .into_iter()
-            .map(|character| (character.cid, character.hp))
-            .collect();
+        let mut owned: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn()
+                .prepare("SELECT CHARACTER_CID, HP FROM tb_character WHERE USER_DBID=?")?;
+            let rows = stmt.query_map(params![self.user_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (cid, hp) = row?;
+                owned.insert(cid, hp);
+            }
+        }
         let growth = Growth::shared();
         let mut heroes: Vec<HeroEntry> = growth
             .heroes()
@@ -1651,6 +1781,13 @@ impl<'a> Game<'a> {
                 "that character is in the active team; select another team page before removing them",
             ));
         }
+        if let Some((page_id, _)) = teams.iter().find(|(_, slots)| {
+            slots.contains(&cid) && slots.iter().filter(|member| **member != 0).count() == 1
+        }) {
+            return Err(Error::invalid(format!(
+                "that character is the only member on team page {page_id}; assign another hero to that page first"
+            )));
+        }
         let deleted = transaction.execute(
             "DELETE FROM tb_character WHERE USER_DBID=? AND CHARACTER_CID=?",
             params![self.user_id, cid],
@@ -1708,8 +1845,15 @@ impl<'a> Game<'a> {
         })?;
         let mut levels = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         let mut skills = Vec::new();
-        let catalog = Catalog::shared();
+        let catalog = self.catalog;
         let data = GameData::shared();
+        let gold_owned = self
+            .current_i64(
+                "SELECT AMOUNT FROM tb_currency WHERE USER_DBID=? AND ITEM_CID=?",
+                params![self.user_id, GOLD_CID],
+            )?
+            .unwrap_or(0);
+        let owned_stacks = self.stackable_counts()?;
         for seed in catalog.hero_skills(cid) {
             let saved = levels.iter().position(|(kind, _)| *kind == seed.type_value);
             let level = saved.map(|index| levels.remove(index).1);
@@ -1730,7 +1874,7 @@ impl<'a> Game<'a> {
                     .map(|(kind, text)| SkillLine { kind, text })
                     .collect(),
                 next: if editable {
-                    self.skill_cost(cid, seed.type_value, shown + 1)?
+                    self.skill_cost(cid, seed.type_value, shown + 1, gold_owned, &owned_stacks)
                 } else {
                     None
                 },
@@ -1837,20 +1981,30 @@ impl<'a> Game<'a> {
     }
 
     pub fn remove_skill(&mut self, cid: i64, type_value: i64) -> Result<()> {
-        self.conn().execute(
+        let changed = self.conn().execute(
             "DELETE FROM tb_skill_growth WHERE USER_DBID=? AND CHARACTER_CID=? AND TYPE_VALUE=?",
             params![self.user_id, cid, type_value],
         )?;
-        self.touch();
+        if changed > 0 {
+            self.touch();
+        }
         Ok(())
     }
 
     pub fn teams(&self) -> Result<Vec<TeamPage>> {
-        let levels: HashMap<i64, i64> = self
-            .characters()?
-            .into_iter()
-            .map(|character| (character.cid, character.level))
-            .collect();
+        let mut levels: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn()
+                .prepare("SELECT CHARACTER_CID, LEVEL FROM tb_character WHERE USER_DBID=?")?;
+            let rows = stmt.query_map(params![self.user_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (cid, level) = row?;
+                levels.insert(cid, level);
+            }
+        }
         let selected_page = selected_team(self.conn(), self.user_id)?.map(|(page, _)| page);
         let cloth = self.worn_cloth()?;
         let mut statement = self.conn().prepare(
@@ -2010,29 +2164,17 @@ impl<'a> Game<'a> {
             if dbid == 0 {
                 return Ok(None);
             }
-            Ok(self.equipment_by_dbid(dbid)?.map(|equipment| LoadoutEntry {
-                dbid: dbid.to_string(),
-                item: equipment.item,
-                enchant_level: equipment.enchant_level,
-            }))
+            self.loadout_equipment(dbid)
         };
         let karma = if karma == 0 {
             None
         } else {
-            self.karma_by_dbid(karma)?.map(|karma| LoadoutEntry {
-                dbid: karma.dbid.to_string(),
-                item: karma.item,
-                enchant_level: karma.ascend,
-            })
+            self.loadout_karma(karma)?
         };
         let vehicle = if vehicle == 0 {
             None
         } else {
-            self.vehicle_by_dbid(vehicle)?.map(|vehicle| LoadoutEntry {
-                dbid: vehicle.dbid.to_string(),
-                item: vehicle.item,
-                enchant_level: 0,
-            })
+            self.loadout_vehicle(vehicle)?
         };
         Ok(Loadout {
             character_cid: cid,
@@ -2139,11 +2281,21 @@ impl<'a> Game<'a> {
         Ok(out)
     }
 
-    fn equipment_by_dbid(&self, dbid: i64) -> Result<Option<Equipment>> {
-        let mut all = self.equipment()?;
-        Ok(all
-            .drain(..)
-            .find(|equipment| equipment.dbid == dbid.to_string()))
+    fn loadout_equipment(&self, dbid: i64) -> Result<Option<LoadoutEntry>> {
+        let row: Option<(i64, i64)> = self
+            .conn()
+            .query_row(
+                "SELECT ITEM_CID, ENCHANT_LEVEL FROM tb_equipment
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
+                params![self.user_id, dbid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(cid, enchant_level)| LoadoutEntry {
+            dbid: dbid.to_string(),
+            item: self.catalog.lookup_hint(cid, "gear"),
+            enchant_level,
+        }))
     }
 
     /// Puts a piece of gear in a hero's slot, or empties the slot when `dbid`
@@ -2244,11 +2396,17 @@ impl<'a> Game<'a> {
                 return Err(Error::invalid("this save has no stat value columns"));
             }
         }
-        let cid: i64 = self
-            .current_i64(
-                "SELECT ITEM_CID FROM tb_equipment WHERE USER_DBID=? AND ITEM_DBID=?",
+        let (cid, current): (i64, i64) = self
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT ITEM_CID, {column} FROM tb_equipment
+                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0"
+                ),
                 params![self.user_id, dbid],
-            )?
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
             .ok_or_else(|| Error::invalid("that equipment piece is not present in this save"))?;
         let enchant = gamedata::enchant_table(GameData::shared(), cid);
         let max = if column == "IS_LOCK" {
@@ -2260,33 +2418,32 @@ impl<'a> Game<'a> {
         } else {
             MAX_STAT
         };
-        let current = self
-            .current_i64(
-                &format!("SELECT {column} FROM tb_equipment WHERE USER_DBID=? AND ITEM_DBID=?"),
-                params![self.user_id, dbid],
-            )?
-            .ok_or_else(|| Error::invalid("that equipment piece is not present in this save"))?;
         let max = max.max(current);
         if !(0..=max).contains(&value) {
             return Err(Error::invalid(format!(
                 "{field} must be between 0 and {max}"
             )));
         }
+        if value == current {
+            return Ok(());
+        }
         if column == "ENCHANT_LEVEL" {
             // An enchant change writes the EXP that starts the new level, so
             // the pair stays one the game could have written.
-            if value != current {
-                let exp = enchant.map_or(0, |(_, exp)| gamedata::enchant_start_exp(exp, value));
-                self.conn().execute(
-                    "UPDATE tb_equipment SET ENCHANT_LEVEL=?, EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
-                    params![value, exp, self.user_id, dbid],
-                )?;
-                self.touch();
-            }
+            let exp = enchant.map_or(0, |(_, exp)| gamedata::enchant_start_exp(exp, value));
+            self.conn().execute(
+                "UPDATE tb_equipment SET ENCHANT_LEVEL=?, EXP=?
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
+                params![value, exp, self.user_id, dbid],
+            )?;
+            self.touch();
             return Ok(());
         }
         self.conn().execute(
-            &format!("UPDATE tb_equipment SET {column}=? WHERE USER_DBID=? AND ITEM_DBID=?"),
+            &format!(
+                "UPDATE tb_equipment SET {column}=?
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0"
+            ),
             params![value, self.user_id, dbid],
         )?;
         self.touch();
@@ -2301,19 +2458,28 @@ impl<'a> Game<'a> {
         for &dbid in dbids {
             let (cid, current): (i64, i64) = transaction
                 .query_row(
-                    "SELECT ITEM_CID, ENCHANT_LEVEL FROM tb_equipment WHERE USER_DBID=? AND ITEM_DBID=?",
+                    "SELECT ITEM_CID, ENCHANT_LEVEL FROM tb_equipment
+                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
                     params![self.user_id, dbid],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
-                .ok_or_else(|| Error::invalid("that equipment piece is not present in this save"))?;
+                .ok_or_else(|| {
+                    Error::invalid("that equipment piece is not present in this save")
+                })?;
             let Some((max, exp)) = gamedata::enchant_table(GameData::shared(), cid) else {
                 continue;
             };
             if current < max {
                 transaction.execute(
-                    "UPDATE tb_equipment SET ENCHANT_LEVEL=?, EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
-                    params![max, gamedata::enchant_start_exp(exp, max), self.user_id, dbid],
+                    "UPDATE tb_equipment SET ENCHANT_LEVEL=?, EXP=?
+                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
+                    params![
+                        max,
+                        gamedata::enchant_start_exp(exp, max),
+                        self.user_id,
+                        dbid
+                    ],
                 )?;
                 changed += 1;
             }
@@ -2360,7 +2526,8 @@ impl<'a> Game<'a> {
             }
         }
         let changed = self.conn().execute(
-            "UPDATE tb_equipment SET GEM_DBID=? WHERE USER_DBID=? AND ITEM_DBID=?",
+            "UPDATE tb_equipment SET GEM_DBID=?
+              WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
             params![gem_dbid, self.user_id, dbid],
         )?;
         if changed != 1 {
@@ -2412,7 +2579,10 @@ impl<'a> Game<'a> {
             return Err(Error::invalid("that CID is not a gem"));
         }
         let changed = self.conn().execute(
-            &format!("UPDATE tb_gem SET {column}=? WHERE USER_DBID=? AND ITEM_DBID=?"),
+            &format!(
+                "UPDATE tb_gem SET {column}=?
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0"
+            ),
             params![value, self.user_id, dbid],
         )?;
         if changed != 1 {
@@ -2426,24 +2596,24 @@ impl<'a> Game<'a> {
 
     pub fn karma(&self) -> Result<Vec<Karma>> {
         let grade = self.adventure_grade()?;
+        let wearers = self.single_slot_wearers("KARMA")?;
         let mut statement = self.conn().prepare(
-            "SELECT k.ITEM_DBID, k.ITEM_CID, k.IS_LOCK, k.EXP, k.ASCEND, k.TRANSCEND, em.CHARACTER_CID
-               FROM tb_karma k
-               LEFT JOIN tb_equip_mount em
-                 ON em.USER_DBID=k.USER_DBID AND em.KARMA=k.ITEM_DBID
-              WHERE k.USER_DBID=? AND k.DELETED_DATE=0
-              ORDER BY k.ITEM_CID, k.ITEM_DBID",
+            "SELECT ITEM_DBID, ITEM_CID, IS_LOCK, EXP, ASCEND, TRANSCEND
+               FROM tb_karma
+              WHERE USER_DBID=? AND DELETED_DATE=0
+              ORDER BY ITEM_CID, ITEM_DBID",
         )?;
         let rows = statement.query_map(params![self.user_id], |row| {
+            let dbid: i64 = row.get(0)?;
             Ok(Karma {
-                dbid: row.get::<_, i64>(0)?.to_string(),
+                dbid: dbid.to_string(),
                 item: Item::fallback(0, "material"),
                 cid: row.get(1)?,
                 is_lock: row.get::<_, i64>(2)? != 0,
                 exp: row.get(3)?,
                 ascend: row.get(4)?,
                 transcend: row.get(5)?,
-                equipped_by: row.get(6)?,
+                equipped_by: wearers.get(&dbid).copied(),
                 level: 0,
                 limits: karma_limits(row.get(1)?, row.get(3)?, row.get(4)?, grade),
                 stats: None,
@@ -2477,20 +2647,39 @@ impl<'a> Game<'a> {
         Ok(out)
     }
 
-    fn karma_by_dbid(&self, dbid: i64) -> Result<Option<Karma>> {
-        Ok(self
-            .karma()?
-            .into_iter()
-            .find(|karma| karma.dbid == dbid.to_string()))
+    fn loadout_karma(&self, dbid: i64) -> Result<Option<LoadoutEntry>> {
+        let row: Option<(i64, i64)> = self
+            .conn()
+            .query_row(
+                "SELECT ITEM_CID, ASCEND FROM tb_karma
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
+                params![self.user_id, dbid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(cid, ascend)| LoadoutEntry {
+            dbid: dbid.to_string(),
+            item: self.catalog.lookup_hint(cid, "material"),
+            enchant_level: ascend,
+        }))
     }
 
     pub fn set_karma(&mut self, dbid: i64, field: &str, value: i64) -> Result<()> {
-        let (cid, exp, ascend): (i64, i64, i64) = self
+        let (cid, exp, ascend, transcend, is_lock): (i64, i64, i64, i64, i64) = self
             .conn()
             .query_row(
-                "SELECT ITEM_CID, EXP, ASCEND FROM tb_karma WHERE USER_DBID=? AND ITEM_DBID=?",
+                "SELECT ITEM_CID, EXP, ASCEND, TRANSCEND, IS_LOCK FROM tb_karma
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
                 params![self.user_id, dbid],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| Error::invalid("that karma is not present in this save"))?;
@@ -2506,31 +2695,29 @@ impl<'a> Game<'a> {
             if value != level {
                 let start = growth::start_exp(table, value).unwrap_or(0);
                 self.conn().execute(
-                    "UPDATE tb_karma SET EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    "UPDATE tb_karma SET EXP=?
+                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
                     params![start, self.user_id, dbid],
                 )?;
                 self.touch();
             }
             return Ok(());
         }
-        let (column, max) = match field {
-            "exp" => ("EXP", limits.exp),
-            "ascend" => ("ASCEND", limits.ascend),
-            "transcend" => ("TRANSCEND", limits.transcend),
-            "isLock" => ("IS_LOCK", 1),
+        let (column, max, current) = match field {
+            "exp" => ("EXP", limits.exp, exp),
+            "ascend" => ("ASCEND", limits.ascend, ascend),
+            "transcend" => ("TRANSCEND", limits.transcend, transcend),
+            "isLock" => ("IS_LOCK", 1, is_lock),
             _ => return Err(Error::invalid(format!("unknown karma field {field:?}"))),
         };
-        let current = self
-            .current_i64(
-                &format!("SELECT {column} FROM tb_karma WHERE USER_DBID=? AND ITEM_DBID=?"),
-                params![self.user_id, dbid],
-            )?
-            .ok_or_else(|| Error::invalid("that karma is not present in this save"))?;
         let max = max.max(current);
         if !(0..=max).contains(&value) {
             return Err(Error::invalid(format!(
                 "{field} must be between 0 and {max}"
             )));
+        }
+        if value == current {
+            return Ok(());
         }
         // Karma has no level column; its level comes from its EXP.
         if field == "ascend" && value < current {
@@ -2544,7 +2731,10 @@ impl<'a> Game<'a> {
             }
         }
         self.conn().execute(
-            &format!("UPDATE tb_karma SET {column}=? WHERE USER_DBID=? AND ITEM_DBID=?"),
+            &format!(
+                "UPDATE tb_karma SET {column}=?
+                  WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0"
+            ),
             params![value, self.user_id, dbid],
         )?;
         self.touch();
@@ -2560,7 +2750,8 @@ impl<'a> Game<'a> {
         for &dbid in dbids {
             let (cid, exp, ascend): (i64, i64, i64) = transaction
                 .query_row(
-                    "SELECT ITEM_CID, EXP, ASCEND FROM tb_karma WHERE USER_DBID=? AND ITEM_DBID=?",
+                    "SELECT ITEM_CID, EXP, ASCEND FROM tb_karma
+                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
                     params![self.user_id, dbid],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
@@ -2569,7 +2760,8 @@ impl<'a> Game<'a> {
             let limits = karma_limits(cid, exp, ascend, grade);
             if exp < limits.exp {
                 transaction.execute(
-                    "UPDATE tb_karma SET EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    "UPDATE tb_karma SET EXP=?
+                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
                     params![limits.exp, self.user_id, dbid],
                 )?;
                 changed += 1;
@@ -2712,7 +2904,7 @@ impl<'a> Game<'a> {
             "INSERT INTO tb_costume
                 (COSTUME_DBID, USER_DBID, COSTUME_CID, EQUIP_CHARACTER_CID,
                  CREATED_DATE, PARTS_ON, IS_NEW)
-             VALUES (?,?,?,0,strftime('%s','now'),1,1)",
+             VALUES (?,?,?,0,CAST(strftime('%s','now','localtime') AS INTEGER),1,1)",
             params![next, self.user_id, cid],
         )?;
         Ok(true)
@@ -2722,13 +2914,60 @@ impl<'a> Game<'a> {
         if character_cid != 0 {
             self.require_character(character_cid)?;
         }
-        let changed = self.conn().execute(
+        let (cid, current_wearer): (i64, i64) = self
+            .conn()
+            .query_row(
+                "SELECT COSTUME_CID, EQUIP_CHARACTER_CID FROM tb_costume
+                  WHERE USER_DBID=? AND COSTUME_DBID=?",
+                params![self.user_id, dbid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::invalid("that costume is not owned in this save"))?;
+        let data = GameData::shared();
+        let info = data.costume(cid);
+        if character_cid != 0
+            && let Some(info) = info
+            && info.hero != character_cid
+        {
+            return Err(Error::invalid("that costume belongs to another hero"));
+        }
+        if current_wearer == character_cid {
+            return Ok(());
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        if character_cid != 0
+            && let Some(info) = info
+        {
+            // Unequip any other costume of the same slot already worn by this hero.
+            let mut stmt = transaction.prepare(
+                "SELECT COSTUME_DBID, COSTUME_CID FROM tb_costume
+                  WHERE USER_DBID=? AND EQUIP_CHARACTER_CID=? AND COSTUME_DBID<>?",
+            )?;
+            let worn: Vec<(i64, i64)> = stmt
+                .query_map(params![self.user_id, character_cid, dbid], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            drop(stmt);
+            for (other_dbid, other_cid) in worn {
+                if data
+                    .costume(other_cid)
+                    .is_some_and(|other| other.slot == info.slot)
+                {
+                    transaction.execute(
+                        "UPDATE tb_costume SET EQUIP_CHARACTER_CID=0
+                          WHERE USER_DBID=? AND COSTUME_DBID=?",
+                        params![self.user_id, other_dbid],
+                    )?;
+                }
+            }
+        }
+        transaction.execute(
             "UPDATE tb_costume SET EQUIP_CHARACTER_CID=? WHERE USER_DBID=? AND COSTUME_DBID=?",
             params![character_cid, self.user_id, dbid],
         )?;
-        if changed != 1 {
-            return Err(Error::invalid("that costume is not owned in this save"));
-        }
+        transaction.commit()?;
         self.touch();
         Ok(())
     }
@@ -2736,19 +2975,18 @@ impl<'a> Game<'a> {
     // ---------------------------------------------------------------- mounts
 
     pub fn mounts(&self) -> Result<Vec<Vehicle>> {
+        let wearers = self.single_slot_wearers("VEHICLE")?;
         let mut statement = self.conn().prepare(
-            "SELECT v.VEHICLE_DBID, v.VEHICLE_CID, em.CHARACTER_CID
-               FROM tb_vehicle v
-               LEFT JOIN tb_equip_mount em
-                 ON em.USER_DBID=v.USER_DBID AND em.VEHICLE=v.VEHICLE_DBID
-              WHERE v.USER_DBID=? ORDER BY v.VEHICLE_CID, v.VEHICLE_DBID",
+            "SELECT VEHICLE_DBID, VEHICLE_CID FROM tb_vehicle
+              WHERE USER_DBID=? ORDER BY VEHICLE_CID, VEHICLE_DBID",
         )?;
         let rows = statement.query_map(params![self.user_id], |row| {
+            let dbid: i64 = row.get(0)?;
             Ok(Vehicle {
-                dbid: row.get::<_, i64>(0)?.to_string(),
+                dbid: dbid.to_string(),
                 item: Item::fallback(0, "mount"),
                 cid: row.get(1)?,
-                equipped_by: row.get(2)?,
+                equipped_by: wearers.get(&dbid).copied(),
             })
         })?;
         let mut out = Vec::new();
@@ -2760,11 +2998,20 @@ impl<'a> Game<'a> {
         Ok(out)
     }
 
-    fn vehicle_by_dbid(&self, dbid: i64) -> Result<Option<Vehicle>> {
-        Ok(self
-            .mounts()?
-            .into_iter()
-            .find(|vehicle| vehicle.dbid == dbid.to_string()))
+    fn loadout_vehicle(&self, dbid: i64) -> Result<Option<LoadoutEntry>> {
+        let cid: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT VEHICLE_CID FROM tb_vehicle WHERE USER_DBID=? AND VEHICLE_DBID=?",
+                params![self.user_id, dbid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(cid.map(|cid| LoadoutEntry {
+            dbid: dbid.to_string(),
+            item: self.catalog.lookup_hint(cid, "mount"),
+            enchant_level: 0,
+        }))
     }
 
     pub fn mount_catalog(&self) -> Result<Vec<CatalogEntry>> {
@@ -2865,8 +3112,25 @@ impl<'a> Game<'a> {
     // ---------------------------------------------------------------- titles
 
     pub fn titles(&self) -> Result<Vec<TitleEntry>> {
-        let bits = self.bitmask_map("tb_title")?;
-        let favorites = self.favorite_title_bits()?;
+        let mut bits = HashMap::new();
+        let mut favorites = HashMap::new();
+        {
+            let mut statement = self.conn().prepare(
+                "SELECT CATEGORY, BIT_FIELD, FAV_BIT_FIELD FROM tb_title WHERE USER_DBID=?",
+            )?;
+            let rows = statement.query_map(params![self.user_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                ))
+            })?;
+            for row in rows {
+                let (category, field, fav) = row?;
+                bits.insert(category, field as u64);
+                favorites.insert(category, fav as u64);
+            }
+        }
         Ok(self
             .catalog
             .titles()
@@ -2908,11 +3172,17 @@ impl<'a> Game<'a> {
     }
 
     pub fn set_title_unlocked(&mut self, id: i64, unlocked: bool) -> Result<()> {
+        if id < 0 || !self.catalog.has_title(id) {
+            return Err(Error::invalid(format!("unknown title id {id}")));
+        }
         let category = id / 64;
         let bit = id % 64;
         let current = self.read_bitmask("tb_title", category)?;
         let field = set_bit(current, bit, unlocked);
         if unlocked {
+            if field == current {
+                return Ok(());
+            }
             self.upsert_title_field(category, field)?;
         } else {
             // A locked title cannot stay favorited or selected: the game would
@@ -2923,11 +3193,17 @@ impl<'a> Game<'a> {
                 .get(&category)
                 .copied()
                 .unwrap_or(0);
-            self.upsert_title_fields(category, field, set_bit(favorites, bit, false))?;
-            self.conn().execute(
+            let next_favorites = set_bit(favorites, bit, false);
+            let transaction = self.conn().unchecked_transaction()?;
+            self.upsert_title_fields(category, field, next_favorites)?;
+            let cleared = transaction.execute(
                 "UPDATE tb_user SET TITLE_CID=0 WHERE USER_DBID=? AND TITLE_CID=?",
                 params![self.user_id, id],
             )?;
+            transaction.commit()?;
+            if field == current && next_favorites == favorites && cleared == 0 {
+                return Ok(());
+            }
         }
         self.touch();
         Ok(())
@@ -2938,11 +3214,20 @@ impl<'a> Game<'a> {
         for title in self.catalog.titles() {
             *masks.entry(title.id / 64).or_default() |= 1u64 << (title.id % 64);
         }
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = false;
         for (category, mask) in &masks {
             let current = self.read_bitmask("tb_title", *category)?;
-            self.upsert_title_field(*category, current | mask)?;
+            let next = current | mask;
+            if next != current {
+                self.upsert_title_field(*category, next)?;
+                changed = true;
+            }
         }
-        self.touch();
+        transaction.commit()?;
+        if changed {
+            self.touch();
+        }
         Ok(masks.len() as i64)
     }
 
@@ -2982,11 +3267,11 @@ impl<'a> Game<'a> {
             let category = seed.key / 64;
             let bit = seed.key % 64;
             let mut ingredients: Vec<RecipeIngredient> = Vec::new();
-            let mut index: HashMap<String, usize> = HashMap::new();
+            let mut index: HashMap<(&str, i64), usize> = HashMap::new();
             for ingredient in &seed.ingredients {
-                let key = format!("{}:{}", ingredient.kind, ingredient.id);
-                if let Some(position) = index.get(&key) {
-                    ingredients[*position].qty += 1;
+                let key = (ingredient.kind.as_str(), ingredient.id);
+                if let Some(&position) = index.get(&key) {
+                    ingredients[position].qty += 1;
                     continue;
                 }
                 let resolved = match ingredient.kind.as_str() {
@@ -3071,8 +3356,12 @@ impl<'a> Game<'a> {
         let bit = key % 64;
         let current = self.read_bitmask("tb_switch", category)?;
         let field = set_bit(current, bit, known);
+        if field == current {
+            return Ok(());
+        }
         self.conn().execute(
-            "INSERT OR REPLACE INTO tb_switch (USER_DBID, CATEGORY, BIT_FIELD) VALUES (?,?,?)",
+            "INSERT INTO tb_switch (USER_DBID, CATEGORY, BIT_FIELD) VALUES (?,?,?)
+             ON CONFLICT(USER_DBID, CATEGORY) DO UPDATE SET BIT_FIELD=excluded.BIT_FIELD",
             params![self.user_id, category, field as i64],
         )?;
         self.touch();
@@ -3084,14 +3373,26 @@ impl<'a> Game<'a> {
         for recipe in self.catalog.recipes() {
             *masks.entry(recipe.key / 64).or_default() |= 1u64 << (recipe.key % 64);
         }
-        for (category, mask) in &masks {
-            let current = self.read_bitmask("tb_switch", *category)?;
-            self.conn().execute(
-                "INSERT OR REPLACE INTO tb_switch (USER_DBID, CATEGORY, BIT_FIELD) VALUES (?,?,?)",
-                params![self.user_id, category, (current | mask) as i64],
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = false;
+        {
+            let mut upsert = transaction.prepare(
+                "INSERT INTO tb_switch (USER_DBID, CATEGORY, BIT_FIELD) VALUES (?,?,?)
+                 ON CONFLICT(USER_DBID, CATEGORY) DO UPDATE SET BIT_FIELD=excluded.BIT_FIELD",
             )?;
+            for (category, mask) in &masks {
+                let current = self.read_bitmask("tb_switch", *category)?;
+                let next = current | mask;
+                if next != current {
+                    upsert.execute(params![self.user_id, category, next as i64])?;
+                    changed = true;
+                }
+            }
         }
-        self.touch();
+        transaction.commit()?;
+        if changed {
+            self.touch();
+        }
         Ok(masks.len() as i64)
     }
 
@@ -3102,7 +3403,10 @@ impl<'a> Game<'a> {
             "SELECT CATEGORY, BIT_FIELD FROM {table} WHERE USER_DBID=?"
         ))?;
         let rows = statement.query_map(params![self.user_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+            ))
         })?;
         let mut out = HashMap::new();
         for row in rows {
@@ -3120,7 +3424,8 @@ impl<'a> Game<'a> {
                 params![self.user_id, category],
                 |row| row.get(0),
             )
-            .optional()?;
+            .optional()?
+            .flatten();
         Ok(field.unwrap_or(0) as u64)
     }
 
@@ -3761,143 +4066,178 @@ impl Game<'_> {
         Ok(out)
     }
 
-    /// The equipment and karma a hero wears, as its stats need them.
-    fn worn(&self, cid: i64) -> Result<(Vec<WornPiece>, Option<WornKarma>)> {
+    /// Which hero wears each karma or vehicle instance.
+    fn single_slot_wearers(&self, column: &str) -> Result<HashMap<i64, i64>> {
+        if !table_columns(self.conn(), "tb_equip_mount")?.contains(column) {
+            return Ok(HashMap::new());
+        }
+        let mut statement = self.conn().prepare(&format!(
+            "SELECT CHARACTER_CID, {column} FROM tb_equip_mount WHERE USER_DBID=? AND {column}<>0"
+        ))?;
+        let rows = statement.query_map(params![self.user_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (hero, dbid) = row?;
+            out.entry(dbid).or_insert(hero);
+        }
+        Ok(out)
+    }
+
+    /// Bulk-load every hero's worn equipment and karma in three queries total,
+    /// avoiding N+1 PRAGMA and SELECT loops in `characters()`.
+    fn worn_all(&self) -> Result<WornMap> {
         // A save without the slot or roll columns (older schemas, the test
         // fixture) wears nothing as far as the stats go.
         if !table_columns(self.conn(), "tb_equip_mount")?.contains("ACC_HEAD")
             || !table_columns(self.conn(), "tb_equipment")?.contains("MAIN_STAT_CID")
         {
-            return Ok((Vec::new(), None));
+            return Ok(HashMap::new());
         }
-        let mount = self
-            .conn()
-            .query_row(
-                "SELECT ACC_HEAD, ACC_CHEST, ACC_LEG, ACC_HAND, ACC_FOOT, KARMA
-                   FROM tb_equip_mount WHERE USER_DBID=? AND CHARACTER_CID=?",
-                params![self.user_id, cid],
-                |row| {
-                    Ok([
-                        row.get::<_, i64>(0)?,
+        let mut mounts: Vec<(i64, [i64; 5], i64)> = Vec::new();
+        {
+            let mut stmt = self.conn().prepare(
+                "SELECT CHARACTER_CID, ACC_HEAD, ACC_CHEST, ACC_LEG, ACC_HAND, ACC_FOOT, KARMA
+                   FROM tb_equip_mount WHERE USER_DBID=?",
+            )?;
+            let rows = stmt.query_map(params![self.user_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    [
                         row.get::<_, i64>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
                         row.get::<_, i64>(5)?,
-                    ])
-                },
-            )
-            .optional()?;
-        let Some(mount) = mount else {
-            return Ok((Vec::new(), None));
-        };
-        let mut pieces = Vec::new();
-        for dbid in mount[..5].iter().copied().filter(|dbid| *dbid != 0) {
-            let piece = self
-                .conn()
-                .query_row(
-                    "SELECT ITEM_CID, ENCHANT_LEVEL, MAIN_STAT_CID, SUB_STAT_CID1, SUB_STAT_CID2,
-                            SUB_STAT_CID3, SUB_STAT_CID4, SUB_STAT_CID5
-                       FROM tb_equipment WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
-                    params![self.user_id, dbid],
-                    |row| {
-                        Ok(WornPiece {
-                            cid: row.get(0)?,
-                            enchant: row.get(1)?,
-                            main_cid: row.get(2)?,
-                            sub_cids: [
-                                row.get(3)?,
-                                row.get(4)?,
-                                row.get(5)?,
-                                row.get(6)?,
-                                row.get(7)?,
-                            ],
-                        })
-                    },
-                )
-                .optional()?;
-            pieces.extend(piece);
+                    ],
+                    row.get::<_, i64>(6)?,
+                ))
+            })?;
+            for row in rows {
+                mounts.push(row?);
+            }
         }
-        let karma = if mount[5] == 0 {
-            None
-        } else {
-            self.conn()
-                .query_row(
-                    "SELECT ITEM_CID, EXP, ASCEND, TRANSCEND FROM tb_karma
-                      WHERE USER_DBID=? AND ITEM_DBID=? AND DELETED_DATE=0",
-                    params![self.user_id, mount[5]],
-                    |row| {
-                        let cid: i64 = row.get(0)?;
-                        Ok(WornKarma {
-                            cid,
-                            level: growth::level_for_exp(
-                                Growth::shared().karma_exp(cid),
-                                row.get(1)?,
-                            ),
-                            ascend: row.get(2)?,
-                            transcend: row.get(3)?,
-                        })
+        if mounts.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut gear_map: HashMap<i64, WornPiece> = HashMap::new();
+        {
+            let mut stmt = self.conn().prepare(
+                "SELECT ITEM_DBID, ITEM_CID, ENCHANT_LEVEL, MAIN_STAT_CID,
+                        SUB_STAT_CID1, SUB_STAT_CID2, SUB_STAT_CID3, SUB_STAT_CID4, SUB_STAT_CID5
+                   FROM tb_equipment WHERE USER_DBID=? AND DELETED_DATE=0",
+            )?;
+            let rows = stmt.query_map(params![self.user_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    WornPiece {
+                        cid: row.get(1)?,
+                        enchant: row.get(2)?,
+                        main_cid: row.get(3)?,
+                        sub_cids: [
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                        ],
                     },
-                )
-                .optional()?
-        };
-        Ok((pieces, karma))
+                ))
+            })?;
+            for row in rows {
+                let (dbid, piece) = row?;
+                gear_map.insert(dbid, piece);
+            }
+        }
+
+        let mut karma_map: HashMap<i64, WornKarma> = HashMap::new();
+        if self.table_exists("tb_karma")? {
+            let growth = Growth::shared();
+            let mut stmt = self.conn().prepare(
+                "SELECT ITEM_DBID, ITEM_CID, EXP, ASCEND, TRANSCEND FROM tb_karma
+                  WHERE USER_DBID=? AND DELETED_DATE=0",
+            )?;
+            let rows = stmt.query_map(params![self.user_id], |row| {
+                let dbid: i64 = row.get(0)?;
+                let cid: i64 = row.get(1)?;
+                Ok((
+                    dbid,
+                    WornKarma {
+                        cid,
+                        level: growth::level_for_exp(growth.karma_exp(cid), row.get(2)?),
+                        ascend: row.get(3)?,
+                        transcend: row.get(4)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (dbid, karma) = row?;
+                karma_map.insert(dbid, karma);
+            }
+        }
+
+        let mut out = HashMap::with_capacity(mounts.len());
+        for (hero, slots, karma_dbid) in mounts {
+            let pieces = slots
+                .into_iter()
+                .filter(|&dbid| dbid != 0)
+                .filter_map(|dbid| gear_map.get(&dbid).copied())
+                .collect();
+            let karma = (karma_dbid != 0)
+                .then(|| karma_map.get(&karma_dbid).copied())
+                .flatten();
+            out.insert(hero, (pieces, karma));
+        }
+        Ok(out)
     }
 
     /// What raising a hero's skill to `level` costs, from `PCSkillGrowthData`,
     /// with how much of each the save holds.
-    fn skill_cost(&self, cid: i64, type_value: i64, level: i64) -> Result<Option<SkillCost>> {
+    fn skill_cost(
+        &self,
+        cid: i64,
+        type_value: i64,
+        level: i64,
+        gold_owned: i64,
+        owned_stacks: &HashMap<i64, i64>,
+    ) -> Option<SkillCost> {
         // A level the game's content version does not have at any
         // breakthrough (active 8–10 in the Steam build) costs nothing to show.
         let top = Growth::shared().skill_cap(type_value, i64::MAX, SKILL_REGION);
         if top.is_some_and(|top| level > top) {
-            return Ok(None);
+            return None;
         }
-        let Some(row) = GameData::shared()
+        let row = GameData::shared()
             .skill_tree(cid, type_value)
             .and_then(|tree| tree.levels.get((level - 1).max(0) as usize))
-            .filter(|row| row.level == level)
-        else {
-            return Ok(None);
-        };
+            .filter(|row| row.level == level)?;
         // A level with nothing to pay (level 1 of most slots) has no Required
         // Materials in the game either.
         if row.gold.unwrap_or(0) == 0 && row.items.is_empty() && row.ascend.is_none() {
-            return Ok(None);
+            return None;
         }
-        let owned = |item: i64| -> Result<i64> {
-            Ok(self
-                .conn()
-                .query_row(
-                    "SELECT STACK_CNT FROM tb_stackable_item WHERE USER_DBID=? AND ITEM_CID=?",
-                    params![self.user_id, item],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-                .unwrap_or(0))
-        };
-        let gold_owned = self
-            .currencies()?
-            .into_iter()
-            .find(|currency| currency.item.cid == GOLD_CID)
-            .map_or(0, |currency| currency.amount);
-        let mut items = Vec::new();
-        for (item, count) in &row.items {
-            items.push(CostItem {
+        let items = row
+            .items
+            .iter()
+            .map(|(item, count)| CostItem {
                 item: self.catalog.lookup_hint(*item, "material"),
                 count: *count,
-                owned: owned(*item)?,
-            });
-        }
-        Ok(Some(SkillCost {
+                owned: owned_stacks.get(item).copied().unwrap_or(0),
+            })
+            .collect();
+        Some(SkillCost {
             level,
             gold: row.gold.unwrap_or(0),
             gold_owned,
             ascend: row.ascend,
             items,
-        }))
+        })
     }
 }
+
+type WornMap = HashMap<i64, (Vec<WornPiece>, Option<WornKarma>)>;
 
 fn team_rows(conn: &Connection, user_id: i64) -> Result<Vec<(i64, [i64; 3])>> {
     let mut statement = conn.prepare(

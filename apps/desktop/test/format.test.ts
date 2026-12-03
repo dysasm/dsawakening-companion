@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { stripRichText } from '@/components/game-text';
+import { formatStatValue, gameText, uiText } from '@/lib/game';
 import { APP_GROUP, NAV_GROUPS, NAV_ITEMS, SECTION_LABELS } from '@/lib/nav';
 import { compareDbid, formatBytes, formatDate, formatNumber, itemName } from '@/lib/store';
 import type { Item } from '@/lib/types';
@@ -47,6 +49,27 @@ describe('formatting helpers', () => {
     expect(ids.sort(compareDbid)).toEqual(['70000000530855168', '70000000887056247', '70000000887056248']);
     expect(compareDbid('9007199254740993', '9007199254740992')).toBe(1);
     expect(compareDbid('9007199254740993', '9007199254740993')).toBe(0);
+  });
+
+  it('formats negative percentage stats cleanly and falls back French text to English', () => {
+    expect(formatStatValue(-0.0055, true)).toBe('-0.55%');
+    expect(formatStatValue(0.063611, true)).toBe('6.36%');
+    expect(gameText({ en: 'Attack', fr: '' }, 'fr')).toBe('Attack');
+    expect(gameText({ en: 'Attack', fr: 'Attaque' }, 'fr')).toBe('Attaque');
+    expect(
+      uiText(
+        {
+          tabs: [],
+          strings: { owned: { en: 'Owned: {0}', fr: '' } },
+          starIcon: { iconX: 0, iconY: 0 },
+          maxStamina: 100,
+        },
+        'owned',
+        'fr',
+        '$&10',
+      ),
+    ).toBe('Owned: $&10');
+    expect(stripRichText('<Orange>Hello</> <br/>world')).toBe('Hello world');
   });
 });
 

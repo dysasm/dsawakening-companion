@@ -48,6 +48,19 @@ pub fn derive_passphrase() -> String {
     hash.to_string()
 }
 
+/// Derived AES-256 and HMAC-SHA512 keys for one save's salt, cached across writes.
+#[derive(Clone)]
+pub struct CipherKeys {
+    enc: [u8; KEY_SIZE],
+    hmac: [u8; KEY_SIZE],
+}
+
+/// Derive the AES-256 and HMAC-SHA512 keys for a save salt.
+pub fn derive_keys_for(passphrase: &str, salt: &[u8; SALT_SIZE]) -> CipherKeys {
+    let (enc, hmac) = derive_keys(passphrase, salt);
+    CipherKeys { enc, hmac }
+}
+
 fn derive_keys(passphrase: &str, salt: &[u8]) -> ([u8; KEY_SIZE], [u8; KEY_SIZE]) {
     let mut enc_key = [0u8; KEY_SIZE];
     pbkdf2_hmac::<Sha512>(passphrase.as_bytes(), salt, KDF_ITER, &mut enc_key);
@@ -96,8 +109,20 @@ pub fn decrypt(encrypted: &[u8], passphrase: &str) -> Result<Vec<u8>> {
         )));
     }
     let salt = salt(encrypted)?;
-    let (enc_key, hmac_key) = derive_keys(passphrase, &salt);
-    decrypt_with_keys(encrypted, &enc_key, &hmac_key)
+    let keys = derive_keys_for(passphrase, &salt);
+    decrypt_with_derived(encrypted, &keys)
+}
+
+/// Decrypt using already-derived keys (avoids repeating 256,000 PBKDF2 rounds).
+pub fn decrypt_with_derived(encrypted: &[u8], keys: &CipherKeys) -> Result<Vec<u8>> {
+    if encrypted.is_empty() || !encrypted.len().is_multiple_of(PAGE_SIZE) {
+        return Err(Error::Crypto(format!(
+            "save size {} is not a multiple of the {} byte page size",
+            encrypted.len(),
+            PAGE_SIZE
+        )));
+    }
+    decrypt_with_keys(encrypted, &keys.enc, &keys.hmac)
 }
 
 fn decrypt_with_keys(
@@ -124,22 +149,18 @@ fn decrypt_with_keys(
             )));
         }
 
-        let mut plain = cipher_text.to_vec();
+        let dst = &mut out[page_index * PAGE_SIZE..(page_index + 1) * PAGE_SIZE];
+        if page_index == 0 {
+            dst[..SALT_SIZE].copy_from_slice(SQLITE_MAGIC);
+        }
+        let target = &mut dst[enc_start..reserve_start];
+        target.copy_from_slice(cipher_text);
         let dec = Decryptor::<Aes256>::new(
             GenericArray::from_slice(enc_key),
             GenericArray::from_slice(iv),
         );
-        let plain = dec
-            .decrypt_padded_mut::<NoPadding>(&mut plain)
+        dec.decrypt_padded_mut::<NoPadding>(target)
             .map_err(|_| Error::Crypto(format!("page {page_number} could not be decrypted")))?;
-
-        let dst = &mut out[page_index * PAGE_SIZE..(page_index + 1) * PAGE_SIZE];
-        if page_index == 0 {
-            dst[..SALT_SIZE].copy_from_slice(SQLITE_MAGIC);
-            dst[SALT_SIZE..SALT_SIZE + plain.len()].copy_from_slice(plain);
-        } else {
-            dst[..plain.len()].copy_from_slice(plain);
-        }
     }
     Ok(out)
 }
@@ -161,6 +182,16 @@ pub fn encrypt(plain: &[u8], passphrase: &str, salt: &[u8; SALT_SIZE]) -> Result
 /// Encrypt and immediately decrypt with the same keys. The write path uses this
 /// so a cipher or page-layout bug cannot replace the only copy of a save.
 pub fn encrypt_verified(plain: &[u8], passphrase: &str, salt: &[u8; SALT_SIZE]) -> Result<Vec<u8>> {
+    let keys = derive_keys_for(passphrase, salt);
+    encrypt_verified_with_derived(plain, &keys, salt)
+}
+
+/// Encrypt and verify using pre-derived session keys.
+pub fn encrypt_verified_with_derived(
+    plain: &[u8],
+    keys: &CipherKeys,
+    salt: &[u8; SALT_SIZE],
+) -> Result<Vec<u8>> {
     if plain.is_empty() || !plain.len().is_multiple_of(PAGE_SIZE) {
         return Err(Error::Crypto(format!(
             "database size {} is not a multiple of the {} byte page size",
@@ -168,9 +199,8 @@ pub fn encrypt_verified(plain: &[u8], passphrase: &str, salt: &[u8; SALT_SIZE]) 
             PAGE_SIZE
         )));
     }
-    let (enc_key, hmac_key) = derive_keys(passphrase, salt);
-    let encrypted = encrypt_with_keys(plain, &enc_key, &hmac_key, salt)?;
-    let decrypted = decrypt_with_keys(&encrypted, &enc_key, &hmac_key)?;
+    let encrypted = encrypt_with_keys(plain, &keys.enc, &keys.hmac, salt)?;
+    let decrypted = decrypt_with_keys(&encrypted, &keys.enc, &keys.hmac)?;
     if decrypted != plain {
         return Err(Error::Crypto(
             "re-encrypted save did not match the edited database".into(),
@@ -194,27 +224,26 @@ fn encrypt_with_keys(
         let enc_start = if page_index == 0 { SALT_SIZE } else { 0 };
         let content =
             &plain[page_index * PAGE_SIZE + enc_start..(page_index + 1) * PAGE_SIZE - RESERVE];
-        let mut buf = content.to_vec();
-        let length = buf.len();
         let mut iv = [0u8; IV_SIZE];
         rand::rngs::OsRng.fill_bytes(&mut iv);
+
+        let dst = &mut out[page_index * PAGE_SIZE..(page_index + 1) * PAGE_SIZE];
+        if page_index == 0 {
+            dst[..SALT_SIZE].copy_from_slice(salt);
+        }
+        let target = &mut dst[enc_start..reserve_start];
+        target.copy_from_slice(content);
+        let length = target.len();
 
         let enc = Encryptor::<Aes256>::new(
             GenericArray::from_slice(enc_key),
             GenericArray::from_slice(&iv),
         );
         let cipher_text = enc
-            .encrypt_padded_mut::<NoPadding>(&mut buf, length)
+            .encrypt_padded_mut::<NoPadding>(target, length)
             .map_err(|_| Error::Crypto(format!("page {page_number} could not be encrypted")))?;
         let mac = page_hmac(hmac_key, cipher_text, &iv, page_number);
 
-        let dst = &mut out[page_index * PAGE_SIZE..(page_index + 1) * PAGE_SIZE];
-        if page_index == 0 {
-            dst[..SALT_SIZE].copy_from_slice(salt);
-            dst[SALT_SIZE..SALT_SIZE + cipher_text.len()].copy_from_slice(cipher_text);
-        } else {
-            dst[..cipher_text.len()].copy_from_slice(cipher_text);
-        }
         dst[reserve_start..reserve_start + IV_SIZE].copy_from_slice(&iv);
         dst[reserve_start + IV_SIZE..reserve_start + IV_SIZE + HMAC_SIZE].copy_from_slice(&mac);
     }

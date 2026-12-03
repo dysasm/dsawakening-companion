@@ -1,11 +1,12 @@
-import { Check, X } from 'lucide-react';
-import { type MouseEvent, type ReactNode, useState } from 'react';
+import { X } from 'lucide-react';
+import { type MouseEvent, type ReactNode, useMemo, useState } from 'react';
 import { SearchField } from '@/components/fields';
 import { GradeStars } from '@/components/game-text';
 import { gradeTile } from '@/components/grade-art';
 import { ItemIcon } from '@/components/item-icon';
 import { CountPill } from '@/components/summary';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -15,7 +16,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
+import { parseNumberDraft } from '@/lib/numbers';
 import { formatNumber, itemName } from '@/lib/store';
 import type { Item } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -23,49 +26,64 @@ import { cn } from '@/lib/utils';
 /**
  * Tile selection as in a file browser: a click shows one tile, Ctrl/Cmd-click
  * adds or removes a tile, Shift-click selects the range from the last click.
- * `selected` is the tile on show (the first row when none was clicked);
- * `picked` holds the selection once it is more than that one tile.
+ * Only currently visible `rows` can stay active or be edited in bulk, so
+ * switching tabs/filters never silently mutates hidden tiles.
  */
-export function useTileSelection<T>(rows: T[], all: T[], keyOf: (row: T) => string) {
+export function useTileSelection<T>(rows: T[], _all: T[], keyOf: (row: T) => string) {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
-  const selected =
-    rows.find((row) => keyOf(row) === selectedKey) ?? all.find((row) => keyOf(row) === selectedKey) ?? rows[0] ?? null;
-  const pickedRows = all.filter((row) => picked.has(keyOf(row)));
+
+  const visibleKeys = useMemo(() => new Set(rows.map(keyOf)), [rows, keyOf]);
+  const selected = rows.find((row) => keyOf(row) === selectedKey) ?? rows[0] ?? null;
+  const pickedRows = rows.filter((row) => picked.has(keyOf(row)));
 
   const pick = (key: string, event: MouseEvent) => {
     const additive = event.ctrlKey || event.metaKey;
-    const start = anchor ?? (selected ? keyOf(selected) : null);
+    const validAnchor = anchor !== null && visibleKeys.has(anchor) ? anchor : null;
+    const start = validAnchor ?? (selected ? keyOf(selected) : null);
     if (event.shiftKey && start !== null) {
       const keys = rows.map(keyOf);
       const from = keys.indexOf(start);
       const to = keys.indexOf(key);
       if (from !== -1 && to !== -1) {
         const range = keys.slice(Math.min(from, to), Math.max(from, to) + 1);
-        setPicked((current) => new Set([...(additive ? current : []), ...range]));
+        setPicked((current) => {
+          const base = additive ? [...current].filter((k) => visibleKeys.has(k)) : [];
+          return new Set([...base, ...range]);
+        });
         setSelectedKey(key);
         return;
       }
     }
     if (additive) {
+      let nextSelected = key;
       setPicked((current) => {
+        const visibleCurrent = [...current].filter((k) => visibleKeys.has(k));
         // The first Ctrl-click keeps the tile already on show.
-        const next = new Set(current.size === 0 && selected ? [keyOf(selected)] : current);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
+        const next = new Set(visibleCurrent.length === 0 && selected ? [keyOf(selected)] : visibleCurrent);
+        if (next.has(key)) {
+          next.delete(key);
+          // On deselect, focus a remaining picked tile instead of the one just removed.
+          const remaining = [...next].at(-1);
+          nextSelected = remaining ?? key;
+        } else {
+          next.add(key);
+        }
         return next;
       });
-    } else {
-      setPicked(new Set([key]));
+      setSelectedKey(nextSelected);
+      setAnchor(nextSelected);
+      return;
     }
+    setPicked(new Set([key]));
     setSelectedKey(key);
     setAnchor(key);
   };
 
   return {
     selected,
-    /** The selection when it is more than one tile, otherwise empty. */
+    /** The selection when it is more than one visible tile, otherwise empty. */
     multi: pickedRows.length > 1 ? pickedRows : [],
     isActive: (row: T) =>
       pickedRows.length > 1 ? picked.has(keyOf(row)) : selected !== null && keyOf(row) === keyOf(selected),
@@ -132,6 +150,8 @@ export function CollectionTile({
   );
 }
 
+const MAX_DIALOG_RESULTS = 200;
+
 /**
  * Pick any number of catalog items, each with a count, and confirm them in
  * one go. Click toggles an item, Shift-click picks a range. The lists keep a
@@ -166,7 +186,7 @@ export function CatalogPickDialog({
   presets: number[];
   /** The confirm button's noun: "item", "karma", "piece". */
   noun: [singular: string, plural: string];
-  onConfirm: (entries: { cid: number; count: number }[]) => void;
+  onConfirm: (entries: { cid: number; count: number }[]) => unknown;
 }) {
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<{ item: Item; count: string }[]>([]);
@@ -182,16 +202,19 @@ export function CatalogPickDialog({
   }
 
   const needle = query.trim().toLowerCase();
-  const results = (catalog ?? [])
-    .filter((item) => {
+  const { results, totalMatches } = useMemo(() => {
+    const matched = (catalog ?? []).filter((item) => {
       if (!needle) return true;
       return (
         item.nameEn.toLowerCase().includes(needle) ||
         item.nameFr.toLowerCase().includes(needle) ||
         item.cid.toString().includes(needle)
       );
-    })
-    .slice(0, 200);
+    });
+    return { results: matched.slice(0, MAX_DIALOG_RESULTS), totalMatches: matched.length };
+  }, [catalog, needle]);
+
+  const pickedIds = useMemo(() => new Set(picked.map((entry) => entry.item.cid)), [picked]);
 
   const toggle = (item: Item) =>
     setPicked((current) =>
@@ -208,27 +231,35 @@ export function CatalogPickDialog({
       return;
     }
     const range = results.slice(Math.min(from, to), Math.max(from, to) + 1);
-    setPicked((current) => [
-      ...current,
-      ...range
-        .filter((result) => !current.some((entry) => entry.item.cid === result.cid))
-        .map((result) => ({ item: result, count: '1' })),
-    ]);
+    setPicked((current) => {
+      const existing = new Set(current.map((entry) => entry.item.cid));
+      return [
+        ...current,
+        ...range.filter((result) => !existing.has(result.cid)).map((result) => ({ item: result, count: '1' })),
+      ];
+    });
   };
   const setCount = (cid: number, count: string) =>
     setPicked((current) => current.map((entry) => (entry.item.cid === cid ? { ...entry, count } : entry)));
   const setAll = (count: number) =>
     setPicked((current) => current.map((entry) => ({ ...entry, count: String(count) })));
 
-  const entries = picked.map((entry) => ({
+  const parsedEntries = picked.map((entry) => ({
     cid: entry.item.cid,
-    count: Number(entry.count.replaceAll(',', '').trim()),
+    count: parseNumberDraft(entry.count),
   }));
   const invalid = new Set(
-    entries
-      .filter((entry) => !Number.isInteger(entry.count) || entry.count < minCount || entry.count > limitFor(entry.cid))
+    parsedEntries
+      .filter(
+        (entry) =>
+          entry.count === null ||
+          !Number.isInteger(entry.count) ||
+          entry.count < minCount ||
+          entry.count > limitFor(entry.cid),
+      )
       .map((entry) => entry.cid),
   );
+  const validEntries = parsedEntries.map((entry) => ({ cid: entry.cid, count: entry.count ?? 0 }));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -239,9 +270,9 @@ export function CatalogPickDialog({
         </DialogHeader>
         <div className="space-y-3">
           <SearchField value={query} onChange={setQuery} placeholder="Search by name or CID" />
-          <div className="scroll-thin h-64 overflow-y-auto rounded-lg border">
+          <ScrollArea className="h-64 rounded-lg border">
             {catalog === null ? (
-              <div className="flex h-full items-center justify-center">
+              <div className="flex h-64 items-center justify-center">
                 <Spinner />
               </div>
             ) : results.length === 0 ? (
@@ -250,7 +281,7 @@ export function CatalogPickDialog({
               <div className="divide-y">
                 {results.map((item) => {
                   const current = owned.get(item.cid);
-                  const active = picked.some((entry) => entry.item.cid === item.cid);
+                  const active = pickedIds.has(item.cid);
                   return (
                     <button
                       key={item.cid}
@@ -262,14 +293,12 @@ export function CatalogPickDialog({
                         active && 'bg-accent',
                       )}
                     >
-                      <span
-                        className={cn(
-                          'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input',
-                          active && 'border-brand bg-brand text-white',
-                        )}
-                      >
-                        {active && <Check className="size-3" />}
-                      </span>
+                      <Checkbox
+                        tabIndex={-1}
+                        aria-hidden
+                        checked={active}
+                        className="pointer-events-none data-checked:border-brand data-checked:bg-brand"
+                      />
                       <ItemIcon item={item} size={32} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">{itemName(item, language)}</div>
@@ -286,9 +315,15 @@ export function CatalogPickDialog({
                     </button>
                   );
                 })}
+                {totalMatches > MAX_DIALOG_RESULTS && (
+                  <p className="px-3 py-2 text-center text-xs text-muted-foreground">
+                    Showing {formatNumber(MAX_DIALOG_RESULTS)} of {formatNumber(totalMatches)} matches. Narrow your
+                    search to see more.
+                  </p>
+                )}
               </div>
             )}
-          </div>
+          </ScrollArea>
           <div className="rounded-lg border bg-muted/20">
             <div className="flex h-10 items-center gap-2 border-b px-3 text-xs">
               <span className="font-medium">{picked.length} selected</span>
@@ -313,44 +348,46 @@ export function CatalogPickDialog({
                 Click items above to pick them.
               </p>
             ) : (
-              <div className="scroll-thin h-48 divide-y overflow-y-auto">
-                {picked.map((entry) => (
-                  <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
-                    <ItemIcon item={entry.item} size={28} />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm">{itemName(entry.item, language)}</div>
-                      <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
+              <ScrollArea className="h-48">
+                <div className="divide-y">
+                  {picked.map((entry) => (
+                    <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
+                      <ItemIcon item={entry.item} size={28} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm">{itemName(entry.item, language)}</div>
+                        <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
+                      </div>
+                      <Input
+                        value={entry.count}
+                        inputMode="numeric"
+                        aria-label={`${itemName(entry.item, language)} count`}
+                        aria-invalid={invalid.has(entry.item.cid)}
+                        className="numeric h-8 w-28 text-right"
+                        onChange={(event) => setCount(entry.item.cid, event.target.value)}
+                      />
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`Remove ${itemName(entry.item, language)}`}
+                        onClick={() => toggle(entry.item)}
+                      >
+                        <X />
+                      </Button>
                     </div>
-                    <Input
-                      value={entry.count}
-                      inputMode="numeric"
-                      aria-label={`${itemName(entry.item, language)} count`}
-                      aria-invalid={invalid.has(entry.item.cid)}
-                      className="numeric h-8 w-28 text-right"
-                      onChange={(event) => setCount(entry.item.cid, event.target.value)}
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={`Remove ${itemName(entry.item, language)}`}
-                      onClick={() => toggle(entry.item)}
-                    >
-                      <X />
-                    </Button>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              </ScrollArea>
             )}
           </div>
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button
             className="min-w-36"
             disabled={busy || picked.length === 0 || invalid.size > 0}
-            onClick={() => onConfirm(entries)}
+            onClick={() => void onConfirm(validEntries)}
           >
             {busy && <Spinner />}
             Add {picked.length > 1 ? `${picked.length} ${noun[1]}` : noun[0]}

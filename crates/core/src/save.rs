@@ -3,6 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -92,9 +93,10 @@ fn schema_version(conn: &Connection) -> Result<i64> {
     }
     Ok(conn
         .query_row("SELECT USER_DB_VERSION FROM tb_user LIMIT 1", [], |row| {
-            row.get(0)
+            row.get::<_, Option<i64>>(0)
         })
         .optional()?
+        .flatten()
         .unwrap_or(0))
 }
 
@@ -103,6 +105,7 @@ fn schema_version(conn: &Connection) -> Result<i64> {
 pub struct SaveSession {
     path: PathBuf,
     salt: [u8; 16],
+    keys: sqlcipher::CipherKeys,
     temp: PathBuf,
     conn: Option<Connection>,
     user_id: i64,
@@ -151,7 +154,8 @@ impl SaveSession {
         let opened = DiskState::of(&path, &encrypted);
         let mut warnings = sidecar_warnings(&path);
         let salt = sqlcipher::salt(&encrypted)?;
-        let plain = sqlcipher::decrypt(&encrypted, sqlcipher::PASSPHRASE)?;
+        let keys = sqlcipher::derive_keys_for(sqlcipher::PASSPHRASE, &salt);
+        let plain = sqlcipher::decrypt_with_derived(&encrypted, &keys)?;
         if !plain.starts_with(b"SQLite format 3\0") {
             return Err(Error::Crypto(
                 "decrypted save is not a SQLite database".into(),
@@ -196,6 +200,7 @@ impl SaveSession {
                 Ok(Self {
                     path,
                     salt,
+                    keys,
                     temp,
                     conn: Some(conn),
                     user_id,
@@ -244,10 +249,14 @@ impl SaveSession {
     }
 
     pub fn account_id(&self) -> String {
-        self.path
-            .parent()
-            .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().to_string())
+        parse_slot(&self.path)
+            .map(|(account, _)| account)
+            .or_else(|| {
+                self.path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().to_string())
+            })
             .unwrap_or_default()
     }
 
@@ -305,18 +314,35 @@ impl SaveSession {
     /// Puts the working database back as it was before the latest edit not
     /// written yet. False when there is none.
     pub fn undo(&mut self) -> Result<bool> {
-        let Some(snapshot) = self.history.pop() else {
+        let Some(snapshot) = self.history.last() else {
             return Ok(false);
         };
-        if let Some(conn) = self.conn.take() {
-            drop(conn);
+        // Prepare and open the restored database before touching the live
+        // connection or popping history, so an I/O failure leaves the session
+        // usable instead of stranded without a connection.
+        let new_temp = temp_path();
+        if let Err(error) = write_private(&new_temp, &snapshot.plain) {
+            let _ = fs::remove_file(&new_temp);
+            return Err(error);
+        }
+        let new_conn = match open_working(&new_temp) {
+            Ok(conn) => conn,
+            Err(error) => {
+                let _ = fs::remove_file(&new_temp);
+                return Err(error);
+            }
+        };
+
+        let snapshot = self.history.pop().expect("snapshot checked above");
+        let old_temp = std::mem::replace(&mut self.temp, new_temp);
+        if let Some(old_conn) = self.conn.replace(new_conn) {
+            drop(old_conn);
         }
         for suffix in ["-journal", "-wal", "-shm"] {
-            let _ = fs::remove_file(sidecar(&self.temp, suffix));
+            let _ = fs::remove_file(sidecar(&old_temp, suffix));
         }
-        let _ = fs::remove_file(&self.temp);
-        write_private(&self.temp, &snapshot.plain)?;
-        self.conn = Some(open_working(&self.temp)?);
+        let _ = fs::remove_file(&old_temp);
+
         self.current = snapshot.plain;
         self.dirty = snapshot.dirty;
         self.revision += 1;
@@ -381,7 +407,7 @@ impl SaveSession {
         }
 
         let plain = fs::read(&self.temp)?;
-        let encrypted = sqlcipher::encrypt_verified(&plain, sqlcipher::PASSPHRASE, &self.salt)?;
+        let encrypted = sqlcipher::encrypt_verified_with_derived(&plain, &self.keys, &self.salt)?;
 
         // Key derivation and encryption take long enough for the game to save
         // underneath us, so re-read the file before anything touches it.
@@ -410,6 +436,7 @@ impl SaveSession {
         self.written = Some(DiskState::of(&self.path, &encrypted));
         self.dirty = false;
         // What is written is the new starting point, as a commit is.
+        self.current = plain;
         self.history.clear();
         self.consistency = consistency.clone();
         Ok(WriteReport {
@@ -431,13 +458,21 @@ impl SaveSession {
     fn make_backup(&mut self, bytes: &[u8]) -> Result<PathBuf> {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let base = format!("{}.{stamp}.bak", self.path.display());
-        let mut candidate = PathBuf::from(&base);
-        let mut index = 1;
-        while candidate.exists() {
-            candidate = PathBuf::from(format!("{base}-{index}"));
-            index += 1;
-        }
-        write_new(&candidate, bytes)?;
+        let mut index = 0u32;
+        let candidate = loop {
+            let candidate = if index == 0 {
+                PathBuf::from(&base)
+            } else {
+                PathBuf::from(format!("{base}-{index}"))
+            };
+            match write_new(&candidate, bytes) {
+                Ok(()) => break candidate,
+                Err(Error::Io(ref error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    index += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         self.last_backup = Some(candidate.clone());
         Ok(candidate)
     }
@@ -547,12 +582,15 @@ fn sidecar_warnings(path: &Path) -> Vec<String> {
     warnings
 }
 
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn temp_path() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    std::env::temp_dir().join(format!("dsa-save-{}-{nanos}.db", std::process::id()))
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("dsa-save-{}-{nanos}-{seq}.db", std::process::id()))
 }
 
 /// Remove plaintext databases left behind by an editor process that is no
@@ -592,13 +630,23 @@ pub fn sweep_stale_temp_files() {
 fn temp_owner_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("dsa-save-")?;
     let (pid, suffix) = rest.split_once('-')?;
-    if !suffix.ends_with(".db") {
+    let base = suffix
+        .strip_suffix("-journal")
+        .or_else(|| suffix.strip_suffix("-wal"))
+        .or_else(|| suffix.strip_suffix("-shm"))
+        .unwrap_or(suffix);
+    if !base.ends_with(".db") {
         return None;
     }
     pid.parse().ok()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn process_alive(pid: u32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -659,12 +707,22 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    let temporary = directory.join(format!(".dsa-write-{}-{nanos}", std::process::id()));
-    write_private(&temporary, bytes)?;
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(".dsa-write-{}-{nanos}-{seq}", std::process::id()));
+    if let Err(error) = write_private(&temporary, bytes) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     // Read back the exact bytes that are about to replace the save. The
     // encryption round-trip was verified in memory; this proves the file on
     // disk holds those same bytes before the rename.
-    let written = fs::read(&temporary)?;
+    let written = match fs::read(&temporary) {
+        Ok(written) => written,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+    };
     if written != bytes {
         let _ = fs::remove_file(&temporary);
         return Err(Error::Crypto(
@@ -822,9 +880,16 @@ pub fn suggest_roots() -> Vec<PathBuf> {
         roots.push(home.join("Games/DragonSword Awakening"));
     }
     roots.retain(|path| path.is_dir());
-    roots.sort();
-    roots.dedup();
-    roots
+    let mut seen = std::collections::HashSet::new();
+    let mut deduped = Vec::with_capacity(roots.len());
+    for root in roots {
+        let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if seen.insert(key) {
+            deduped.push(root);
+        }
+    }
+    deduped.sort();
+    deduped
 }
 
 fn steam_libraries(steam: &Path) -> Vec<PathBuf> {

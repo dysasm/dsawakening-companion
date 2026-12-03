@@ -29,8 +29,12 @@ const PER_HERO = new Set(['skills_get', 'loadout_get']);
 const PER_ID = new Set(['chest_loot_get']);
 
 const params = new URLSearchParams(window.location.search);
-const theme = (params.get('theme') ?? 'dark') as Settings['theme'];
-const settings: Settings = {
+const VALID_THEMES = new Set<Settings['theme']>(['system', 'light', 'dark']);
+const rawTheme = params.get('theme') ?? 'dark';
+const theme: Settings['theme'] = VALID_THEMES.has(rawTheme as Settings['theme'])
+  ? (rawTheme as Settings['theme'])
+  : 'dark';
+let settings: Settings = {
   language: 'en',
   theme,
   compactRows: false,
@@ -40,9 +44,9 @@ const settings: Settings = {
   allowUndo: params.has('undo'),
 };
 
-const fixture: Fixture = await fetch(
-  `/__preview/fixture.json?name=${encodeURIComponent(params.get('fixture') ?? 'fixture')}`,
-).then((response) => response.json());
+const response = await fetch(`/__preview/fixture.json?name=${encodeURIComponent(params.get('fixture') ?? 'fixture')}`);
+if (!response.ok) throw new Error(`Preview fixture failed to load (${response.status})`);
+const fixture: Fixture = await response.json();
 
 /**
  * The World map's edits, kept in the recording so they show and stay until
@@ -101,7 +105,12 @@ function worldEdit(kind: string, ids: number[], done: boolean): number {
 mockWindows('main');
 mockIPC(
   (command, args) => {
-    if (command === 'settings_get' || command === 'settings_set') return settings;
+    if (command === 'settings_get') return settings;
+    if (command === 'settings_set') {
+      const next = (args as { settings?: Settings } | undefined)?.settings;
+      if (next) settings = { ...settings, ...next };
+      return settings;
+    }
     if (PER_HERO.has(command)) {
       const cid = String((args as { cid: number }).cid);
       return (fixture[command] as Record<string, unknown>)[cid];
@@ -112,11 +121,22 @@ mockIPC(
     }
     if (command === 'slots_scan') return { roots: [], slots: [] };
     if (command === 'world_places_complete' || command === 'world_places_undo') {
+      if (command === 'world_places_undo' && !settings.allowUndo) {
+        throw {
+          kind: 'blocked',
+          message: 'Undoing progress is turned off. Turn on "Allow undoing progress" in Settings first.',
+        };
+      }
       const { kind, ids } = args as { kind: string; ids: number[] };
       const done = worldEdit(kind, ids, command === 'world_places_complete');
       return command === 'world_places_undo'
         ? done
-        : { done, alreadyDone: ids.length - done, grant: { granted: [], notGranted: [] }, levelsGained: 0 };
+        : {
+            done,
+            alreadyDone: ids.length - done,
+            grant: { granted: [], notGranted: [], advExpNotGranted: 0 },
+            levelsGained: 0,
+          };
     }
     // A copy, as the app gets from the backend: the World map keeps the last saved one to compare with.
     if (command === 'world_get') return structuredClone(fixture.world_get);
@@ -151,14 +171,23 @@ mockIPC(
 
 await import('./main.tsx');
 
+const { NAV_ITEMS } = await import('@/lib/nav');
 const { useApp } = await import('@/lib/store');
-const section = params.get('section') as Section | null;
+const rawSection = params.get('section');
+const section = NAV_ITEMS.some((item) => item.id === rawSection) ? (rawSection as Section) : null;
 const hero = params.get('hero');
 const tab = params.get('tab') as HeroTab | null;
-const unsubscribe = useApp.subscribe((state) => {
-  if (!state.booted || !state.save) return;
-  unsubscribe();
-  if (section) useApp.getState().setSection(section);
-  if (tab) useApp.getState().setHeroTab(tab);
-  if (hero) void useApp.getState().selectCharacter(Number(hero));
+let applied = false;
+function applyQueryParams(): void {
+  const state = useApp.getState();
+  if (applied || !state.booted || !state.save) return;
+  applied = true;
+  if (section) state.setSection(section);
+  if (tab) state.setHeroTab(tab);
+  if (hero) void state.selectCharacter(Number(hero));
+}
+const unsubscribe = useApp.subscribe(() => {
+  applyQueryParams();
+  if (applied) unsubscribe();
 });
+applyQueryParams();

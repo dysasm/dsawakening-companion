@@ -53,6 +53,16 @@ struct WorldData {
     quests: HashMap<String, QuestDef>,
     #[serde(skip)]
     maps: HashMap<i64, MapPlacement>,
+    #[serde(skip)]
+    waypoint_by_id: HashMap<i64, usize>,
+    #[serde(skip)]
+    statue_by_id: HashMap<i64, usize>,
+    #[serde(skip)]
+    statue_by_waypoint: HashMap<i64, usize>,
+    #[serde(skip)]
+    dungeon_by_id: HashMap<i64, usize>,
+    #[serde(skip)]
+    chest_by_id: HashMap<i64, usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,14 +225,68 @@ impl WorldData {
                 .into_iter()
                 .map(|(id, place)| (id.parse().expect("world ids are numbers"), place))
                 .collect();
+            data.waypoint_by_id = data
+                .waypoints
+                .iter()
+                .enumerate()
+                .map(|(index, waypoint)| (waypoint.id, index))
+                .collect();
+            data.statue_by_id = data
+                .statues
+                .iter()
+                .enumerate()
+                .map(|(index, statue)| (statue.id, index))
+                .collect();
+            data.statue_by_waypoint = data
+                .statues
+                .iter()
+                .enumerate()
+                .map(|(index, statue)| (statue.waypoint, index))
+                .collect();
+            data.dungeon_by_id = data
+                .dungeons
+                .iter()
+                .enumerate()
+                .map(|(index, dungeon)| (dungeon.id, index))
+                .collect();
+            data.chest_by_id = data
+                .chests
+                .iter()
+                .enumerate()
+                .map(|(index, chest)| (chest.id, index))
+                .collect();
             data
         })
     }
 
+    fn waypoint(&self, id: i64) -> Option<&WaypointDef> {
+        self.waypoint_by_id
+            .get(&id)
+            .and_then(|&index| self.waypoints.get(index))
+    }
+
+    fn statue(&self, id: i64) -> Option<&StatueDef> {
+        self.statue_by_id
+            .get(&id)
+            .and_then(|&index| self.statues.get(index))
+    }
+
     fn statue_of(&self, waypoint: i64) -> Option<&StatueDef> {
-        self.statues
-            .iter()
-            .find(|statue| statue.waypoint == waypoint)
+        self.statue_by_waypoint
+            .get(&waypoint)
+            .and_then(|&index| self.statues.get(index))
+    }
+
+    fn dungeon(&self, id: i64) -> Option<&DungeonDef> {
+        self.dungeon_by_id
+            .get(&id)
+            .and_then(|&index| self.dungeons.get(index))
+    }
+
+    fn chest(&self, id: i64) -> Option<&ChestDef> {
+        self.chest_by_id
+            .get(&id)
+            .and_then(|&index| self.chests.get(index))
     }
 }
 
@@ -494,8 +558,17 @@ impl Game<'_> {
     }
 
     /// Sets or clears the bits of `ids` in one bit-field column, keeping the
-    /// row's other columns.
-    fn write_world_bits(&self, table: &str, column: &str, ids: &[i64], value: bool) -> Result<()> {
+    /// row's other columns. Returns whether any bit actually changed.
+    fn write_world_bits(
+        &self,
+        table: &str,
+        column: &str,
+        ids: &[i64],
+        value: bool,
+    ) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
         if !self.table_exists(table)? {
             return Err(Error::invalid(format!("this save has no {table} table")));
         }
@@ -503,31 +576,75 @@ impl Game<'_> {
         for id in ids {
             *masks.entry(id / 64).or_default() |= 1u64 << (id % 64);
         }
+        let mut select = self.conn().prepare(&format!(
+            "SELECT {column} FROM {table} WHERE USER_DBID=? AND CATEGORY=?"
+        ))?;
+        let mut upsert = self.conn().prepare(&format!(
+            "INSERT INTO {table} (USER_DBID, CATEGORY, {column}) VALUES (?,?,?)
+             ON CONFLICT(USER_DBID, CATEGORY) DO UPDATE SET {column}=excluded.{column}"
+        ))?;
+        let mut changed = false;
         for (category, mask) in masks {
-            let current: Option<i64> = self
-                .conn()
-                .query_row(
-                    &format!("SELECT {column} FROM {table} WHERE USER_DBID=? AND CATEGORY=?"),
-                    params![self.user_id, category],
-                    |row| row.get(0),
-                )
+            let current: Option<i64> = select
+                .query_row(params![self.user_id, category], |row| row.get(0))
                 .optional()?
                 .flatten();
-            let current = current.unwrap_or(0) as u64;
+            let current_bits = current.unwrap_or(0) as u64;
             let field = if value {
-                current | mask
+                current_bits | mask
             } else {
-                current & !mask
+                current_bits & !mask
             };
-            self.conn().execute(
-                &format!(
-                    "INSERT INTO {table} (USER_DBID, CATEGORY, {column}) VALUES (?,?,?)
-                     ON CONFLICT(USER_DBID, CATEGORY) DO UPDATE SET {column}=excluded.{column}"
-                ),
-                params![self.user_id, category, field as i64],
-            )?;
+            if current.is_some() && field == current_bits {
+                continue;
+            }
+            if !value && current.is_none() {
+                continue;
+            }
+            upsert.execute(params![self.user_id, category, field as i64])?;
+            changed = true;
         }
-        Ok(())
+        Ok(changed)
+    }
+
+    fn treasure_box_bits(&self) -> Result<(HashSet<i64>, HashSet<i64>)> {
+        if !self.table_exists("tb_treasure_box")? {
+            return Ok((HashSet::new(), HashSet::new()));
+        }
+        let mut statement = self.conn().prepare(
+            "SELECT CATEGORY, OPENED_BIT_FIELD, RELEASED_BIT_FIELD
+               FROM tb_treasure_box WHERE USER_DBID=?",
+        )?;
+        let rows = statement.query_map(params![self.user_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut opened = HashSet::new();
+        let mut released = HashSet::new();
+        for row in rows {
+            let (category, open_field, rel_field) = row?;
+            let open_bits = open_field.unwrap_or(0) as u64;
+            let rel_bits = rel_field.unwrap_or(0) as u64;
+            let base = category * 64;
+            if open_bits != 0 {
+                for bit in 0..64 {
+                    if (open_bits >> bit) & 1 == 1 {
+                        opened.insert(base + bit);
+                    }
+                }
+            }
+            if rel_bits != 0 {
+                for bit in 0..64 {
+                    if (rel_bits >> bit) & 1 == 1 {
+                        released.insert(base + bit);
+                    }
+                }
+            }
+        }
+        Ok((opened, released))
     }
 
     fn found_dungeons(&self) -> Result<HashSet<i64>> {
@@ -562,8 +679,7 @@ impl Game<'_> {
         let data = WorldData::shared();
         let switches = self.world_bits("tb_switch", "BIT_FIELD")?;
         let statue_bits = self.world_bits("tb_field_statue", "BIT_FIELD")?;
-        let opened = self.world_bits("tb_treasure_box", "OPENED_BIT_FIELD")?;
-        let released = self.world_bits("tb_treasure_box", "RELEASED_BIT_FIELD")?;
+        let (opened, released) = self.treasure_box_bits()?;
         let minigames = self.world_bits("tb_minigame", "BIT_FIELD")?;
         let found = self.found_dungeons()?;
 
@@ -636,56 +752,88 @@ impl Game<'_> {
             })
             .collect();
 
+        let mut chest_counts: HashMap<i64, (i64, i64)> = HashMap::new();
+        for chest in &chests {
+            if let Some(region) = chest.region {
+                let entry = chest_counts.entry(region).or_default();
+                entry.1 += 1;
+                if chest.opened {
+                    entry.0 += 1;
+                }
+            }
+        }
+        let mut minigame_counts: HashMap<i64, (i64, i64)> = HashMap::new();
+        for game in &data.minigames {
+            let entry = minigame_counts.entry(game.region).or_default();
+            entry.1 += 1;
+            if minigames.contains(&game.id) {
+                entry.0 += 1;
+            }
+        }
+        let mut dungeon_counts: HashMap<i64, (i64, i64)> = HashMap::new();
+        for dungeon in &dungeons {
+            if let Some(region) = dungeon.region {
+                let entry = dungeon_counts.entry(region).or_default();
+                entry.1 += 1;
+                if dungeon.found {
+                    entry.0 += 1;
+                }
+            }
+        }
+        let mut waypoint_counts: HashMap<i64, (i64, i64)> = HashMap::new();
+        let mut legacy_counts: HashMap<i64, (i64, i64)> = HashMap::new();
+        let mut statue_counts: HashMap<i64, (i64, i64)> = HashMap::new();
+        for waypoint in &waypoints {
+            if let Some(region) = waypoint.region {
+                if waypoint.kind == "waypoint" {
+                    let entry = waypoint_counts.entry(region).or_default();
+                    entry.1 += 1;
+                    if waypoint.active {
+                        entry.0 += 1;
+                    }
+                } else if waypoint.kind == "legacy" {
+                    let entry = legacy_counts.entry(region).or_default();
+                    entry.1 += 1;
+                    if waypoint.active {
+                        entry.0 += 1;
+                    }
+                }
+                if let Some(statue) = &waypoint.statue {
+                    let entry = statue_counts.entry(region).or_default();
+                    entry.1 += 1;
+                    if statue.restored {
+                        entry.0 += 1;
+                    }
+                }
+            }
+        }
+
         let regions = data
             .regions
             .iter()
             .map(|region| {
-                let here = |place: Option<i64>| place == Some(region.id);
-                let count = |done: usize, total: usize| (done as i64, total as i64);
                 let missions = region
                     .missions
                     .iter()
                     .filter_map(|kind| {
                         let (done, total) = match kind.as_str() {
                             "TREASUREBOX_OPEN" => {
-                                let chests: Vec<_> =
-                                    chests.iter().filter(|c| here(c.region)).collect();
-                                count(chests.iter().filter(|c| c.opened).count(), chests.len())
+                                chest_counts.get(&region.id).copied().unwrap_or_default()
                             }
                             "MINIGAME" => {
-                                let games: Vec<_> = data
-                                    .minigames
-                                    .iter()
-                                    .filter(|g| g.region == region.id)
-                                    .collect();
-                                count(
-                                    games.iter().filter(|g| minigames.contains(&g.id)).count(),
-                                    games.len(),
-                                )
+                                minigame_counts.get(&region.id).copied().unwrap_or_default()
                             }
                             "DUNGEON_FIND" => {
-                                let places: Vec<_> =
-                                    dungeons.iter().filter(|d| here(d.region)).collect();
-                                count(places.iter().filter(|d| d.found).count(), places.len())
+                                dungeon_counts.get(&region.id).copied().unwrap_or_default()
                             }
-                            "WAYPOINT_OPEN" | "WINDMILL_OPEN" => {
-                                let kind = if kind == "WAYPOINT_OPEN" {
-                                    "waypoint"
-                                } else {
-                                    "legacy"
-                                };
-                                let places: Vec<_> = waypoints
-                                    .iter()
-                                    .filter(|w| w.kind == kind && here(w.region))
-                                    .collect();
-                                count(places.iter().filter(|w| w.active).count(), places.len())
+                            "WAYPOINT_OPEN" => {
+                                waypoint_counts.get(&region.id).copied().unwrap_or_default()
+                            }
+                            "WINDMILL_OPEN" => {
+                                legacy_counts.get(&region.id).copied().unwrap_or_default()
                             }
                             "FIELDSTATUE_COMPLETE" => {
-                                let places: Vec<_> = waypoints
-                                    .iter()
-                                    .filter_map(|w| w.statue.as_ref().filter(|_| here(w.region)))
-                                    .collect();
-                                count(places.iter().filter(|s| s.restored).count(), places.len())
+                                statue_counts.get(&region.id).copied().unwrap_or_default()
                             }
                             _ => return None,
                         };
@@ -795,9 +943,7 @@ impl Game<'_> {
     pub fn chest_loot(&self, id: i64) -> Result<Vec<LootDrawView>> {
         let data = WorldData::shared();
         let chest = data
-            .chests
-            .iter()
-            .find(|chest| chest.id == id)
+            .chest(id)
             .ok_or_else(|| Error::invalid(format!("unknown chest {id}")))?;
         let Some(draws) = chest.loot.and_then(|loot| data.loot.get(&loot.to_string())) else {
             return Ok(Vec::new());
@@ -855,10 +1001,14 @@ impl Game<'_> {
         let data = WorldData::shared();
         let mut progress = WorldProgress::default();
         let mut items: Vec<(i64, i64)> = Vec::new();
-        let mut gain = |cid: i64, count: i64| match items.iter_mut().find(|(seen, _)| *seen == cid)
-        {
-            Some((_, total)) => *total += count,
-            None => items.push((cid, count)),
+        let mut item_index: HashMap<i64, usize> = HashMap::new();
+        let mut gain = |cid: i64, count: i64| {
+            if let Some(&index) = item_index.get(&cid) {
+                items[index].1 = items[index].1.saturating_add(count);
+            } else {
+                item_index.insert(cid, items.len());
+                items.push((cid, count));
+            }
         };
         let (level_before, _) = self.corps_status()?;
         let transaction = self.conn().unchecked_transaction()?;
@@ -866,13 +1016,17 @@ impl Game<'_> {
             PlaceKind::Waypoint => {
                 let active = self.world_bits("tb_switch", "BIT_FIELD")?;
                 let mut switches: Vec<i64> = Vec::new();
+                let mut seen_switches: HashSet<i64> = HashSet::new();
                 for id in ids {
                     let waypoint = data
-                        .waypoints
-                        .iter()
-                        .find(|waypoint| waypoint.id == *id)
+                        .waypoint(*id)
                         .ok_or_else(|| Error::invalid(format!("unknown waypoint {id}")))?;
-                    if active.contains(&waypoint.switch) || switches.contains(&waypoint.switch) {
+                    if waypoint.kind == "statue" {
+                        return Err(Error::invalid(format!(
+                            "waypoint {id} belongs to a Statue of Organa; restore it as a statue"
+                        )));
+                    }
+                    if active.contains(&waypoint.switch) || !seen_switches.insert(waypoint.switch) {
                         progress.already_done += 1;
                         continue;
                     }
@@ -889,21 +1043,20 @@ impl Game<'_> {
             PlaceKind::Statue => {
                 let restored = self.world_bits("tb_field_statue", "BIT_FIELD")?;
                 let mut bits: Vec<i64> = Vec::new();
+                let mut seen_complete: HashSet<i64> = HashSet::new();
                 let mut switches: Vec<i64> = Vec::new();
                 for id in ids {
                     let statue = data
-                        .statues
-                        .iter()
-                        .find(|statue| statue.id == *id)
+                        .statue(*id)
                         .ok_or_else(|| Error::invalid(format!("unknown statue {id}")))?;
-                    if restored.contains(&statue.complete) || bits.contains(&statue.complete) {
+                    if restored.contains(&statue.complete) || !seen_complete.insert(statue.complete)
+                    {
                         progress.already_done += 1;
                         continue;
                     }
                     bits.push(statue.complete);
                     bits.extend(&statue.pieces);
-                    if let Some(waypoint) = data.waypoints.iter().find(|w| w.id == statue.waypoint)
-                    {
+                    if let Some(waypoint) = data.waypoint(statue.waypoint) {
                         switches.push(waypoint.switch);
                     }
                     progress.done += 1;
@@ -915,12 +1068,12 @@ impl Game<'_> {
                 if !self.table_exists("tb_active_dungeon")? {
                     return Err(Error::invalid("this save has no tb_active_dungeon table"));
                 }
-                let found = self.found_dungeons()?;
+                let mut found = self.found_dungeons()?;
                 for id in ids {
-                    if !data.dungeons.iter().any(|dungeon| dungeon.id == *id) {
+                    if data.dungeon(*id).is_none() {
                         return Err(Error::invalid(format!("unknown dungeon {id}")));
                     }
-                    let added = !found.contains(id)
+                    let added = found.insert(*id)
                         && self.conn().execute(
                             "INSERT OR IGNORE INTO tb_active_dungeon (USER_DBID, DUNGEON_GROUP_CID) VALUES (?,?)",
                             params![self.user_id, id],
@@ -936,13 +1089,12 @@ impl Game<'_> {
                 let opened = self.world_bits("tb_treasure_box", "OPENED_BIT_FIELD")?;
                 let mut rng = rand::thread_rng();
                 let mut chosen: Vec<i64> = Vec::new();
+                let mut chosen_set: HashSet<i64> = HashSet::new();
                 for id in ids {
                     let chest = data
-                        .chests
-                        .iter()
-                        .find(|chest| chest.id == *id)
+                        .chest(*id)
                         .ok_or_else(|| Error::invalid(format!("unknown chest {id}")))?;
-                    if opened.contains(id) || chosen.contains(id) {
+                    if opened.contains(id) || !chosen_set.insert(*id) {
                         progress.already_done += 1;
                         continue;
                     }
@@ -982,65 +1134,68 @@ impl Game<'_> {
     pub fn undo_world_places(&mut self, kind: PlaceKind, ids: &[i64]) -> Result<i64> {
         let data = WorldData::shared();
         let transaction = self.conn().unchecked_transaction()?;
-        match kind {
+        let changed = match kind {
             PlaceKind::Waypoint => {
                 let switches = ids
                     .iter()
                     .map(|id| {
-                        data.waypoints
-                            .iter()
-                            .find(|waypoint| waypoint.id == *id)
-                            .map(|waypoint| waypoint.switch)
-                            .ok_or_else(|| Error::invalid(format!("unknown waypoint {id}")))
+                        let waypoint = data
+                            .waypoint(*id)
+                            .ok_or_else(|| Error::invalid(format!("unknown waypoint {id}")))?;
+                        if waypoint.kind == "statue" {
+                            return Err(Error::invalid(format!(
+                                "waypoint {id} belongs to a Statue of Organa; undo it as a statue"
+                            )));
+                        }
+                        Ok(waypoint.switch)
                     })
                     .collect::<Result<Vec<_>>>()?;
-                self.write_world_bits("tb_switch", "BIT_FIELD", &switches, false)?;
+                self.write_world_bits("tb_switch", "BIT_FIELD", &switches, false)?
             }
             PlaceKind::Statue => {
                 let mut bits = Vec::new();
                 let mut switches = Vec::new();
                 for id in ids {
                     let statue = data
-                        .statues
-                        .iter()
-                        .find(|statue| statue.id == *id)
+                        .statue(*id)
                         .ok_or_else(|| Error::invalid(format!("unknown statue {id}")))?;
                     bits.push(statue.complete);
                     bits.extend(&statue.pieces);
-                    if let Some(waypoint) = data.waypoints.iter().find(|w| w.id == statue.waypoint)
-                    {
+                    if let Some(waypoint) = data.waypoint(statue.waypoint) {
                         switches.push(waypoint.switch);
                     }
                 }
-                self.write_world_bits("tb_field_statue", "BIT_FIELD", &bits, false)?;
-                self.write_world_bits("tb_switch", "BIT_FIELD", &switches, false)?;
+                let a = self.write_world_bits("tb_field_statue", "BIT_FIELD", &bits, false)?;
+                let b = self.write_world_bits("tb_switch", "BIT_FIELD", &switches, false)?;
+                a || b
             }
             PlaceKind::Dungeon => {
                 if !self.table_exists("tb_active_dungeon")? {
                     return Err(Error::invalid("this save has no tb_active_dungeon table"));
                 }
+                let mut removed = false;
                 for id in ids {
-                    if !data.dungeons.iter().any(|dungeon| dungeon.id == *id) {
+                    if data.dungeon(*id).is_none() {
                         return Err(Error::invalid(format!("unknown dungeon {id}")));
                     }
-                    self.conn().execute(
+                    removed |= self.conn().execute(
                         "DELETE FROM tb_active_dungeon WHERE USER_DBID=? AND DUNGEON_GROUP_CID=?",
                         params![self.user_id, id],
-                    )?;
+                    )? > 0;
                 }
+                removed
             }
             PlaceKind::Chest => {
-                if let Some(id) = ids
-                    .iter()
-                    .find(|id| !data.chests.iter().any(|chest| chest.id == **id))
-                {
+                if let Some(id) = ids.iter().find(|id| data.chest(**id).is_none()) {
                     return Err(Error::invalid(format!("unknown chest {id}")));
                 }
-                self.write_world_bits("tb_treasure_box", "OPENED_BIT_FIELD", ids, false)?;
+                self.write_world_bits("tb_treasure_box", "OPENED_BIT_FIELD", ids, false)?
             }
-        }
+        };
         transaction.commit()?;
-        self.touch();
+        if changed {
+            self.touch();
+        }
         Ok(ids.len() as i64)
     }
 

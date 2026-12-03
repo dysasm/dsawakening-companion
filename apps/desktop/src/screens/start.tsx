@@ -10,15 +10,20 @@ import {
   Swords,
   Wand2,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 import { EmptyPanel } from '@/components/common';
 import { useTheme } from '@/components/theme-provider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Separator } from '@/components/ui/separator';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { pickFolder, pickSaveFile } from '@/lib/api';
-import { formatBytes, formatDate, useApp } from '@/lib/store';
+import { formatBytes, formatDate, formatNumber, useApp } from '@/lib/store';
 import type { SlotInfo } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -26,22 +31,33 @@ export function StartScreen() {
   const scanning = useApp((state) => state.scanning);
   const scan = useApp((state) => state.scan);
   const info = useApp((state) => state.info);
+  const lastFolder = useApp((state) => state.settings.lastFolder);
   const refreshScan = useApp((state) => state.refreshScan);
   const setSettings = useApp((state) => state.setSettings);
   const openSave = useApp((state) => state.openSave);
   const pending = useApp((state) => state.pending);
   const { resolved, setPreference } = useTheme();
+  const [picking, setPicking] = useState(false);
+  const [openingPath, setOpeningPath] = useState<string | null>(null);
+
+  const busy = pending !== null || picking;
 
   async function chooseFile(): Promise<void> {
+    if (busy) return;
+    setPicking(true);
     try {
       const path = await pickSaveFile();
       if (path) await openSave(path);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPicking(false);
     }
   }
 
   async function chooseFolder(): Promise<void> {
+    if (busy || scanning) return;
+    setPicking(true);
     try {
       const path = await pickFolder();
       if (!path) return;
@@ -49,11 +65,23 @@ export function StartScreen() {
       await refreshScan(path);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function openSlot(path: string): Promise<void> {
+    if (busy) return;
+    setOpeningPath(path);
+    try {
+      await openSave(path);
+    } finally {
+      setOpeningPath(null);
     }
   }
 
   return (
-    <div className="scroll-thin h-svh overflow-y-auto">
+    <ScrollArea className="h-svh">
       <div className="mx-auto w-full max-w-6xl px-8 pb-16">
         <header className="flex items-center justify-between py-5">
           <div className="flex items-center gap-3">
@@ -70,20 +98,24 @@ export function StartScreen() {
           <div className="flex items-center gap-2">
             <Badge
               variant="outline"
-              className="hidden border-emerald-400/25 bg-emerald-400/10 text-emerald-300 sm:flex"
+              className="hidden border-emerald-500/30 bg-emerald-500/10 text-emerald-700 sm:flex dark:text-emerald-300"
             >
               <ShieldCheck className="size-3" />
               Offline and local
             </Badge>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="Toggle theme"
-              onClick={() => setPreference(resolved === 'dark' ? 'light' : 'dark')}
-            >
-              {resolved === 'dark' ? <Sun /> : <Moon />}
-              <span className="sr-only">Toggle theme</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => setPreference(resolved === 'dark' ? 'light' : 'dark')}
+                >
+                  {resolved === 'dark' ? <Sun /> : <Moon />}
+                  <span className="sr-only">Toggle theme</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Switch to {resolved === 'dark' ? 'light' : 'dark'} theme</TooltipContent>
+            </Tooltip>
           </div>
         </header>
 
@@ -105,11 +137,11 @@ export function StartScreen() {
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button size="lg" onClick={() => void chooseFile()} disabled={pending !== null}>
+              <Button size="lg" onClick={() => void chooseFile()} disabled={busy}>
                 <FolderOpen />
                 Open save file
               </Button>
-              <Button size="lg" variant="outline" onClick={() => void chooseFolder()} disabled={scanning}>
+              <Button size="lg" variant="outline" onClick={() => void chooseFolder()} disabled={busy || scanning}>
                 {scanning ? <Spinner /> : <RefreshCw />}
                 Scan a folder
               </Button>
@@ -127,7 +159,7 @@ export function StartScreen() {
 
           <div className="relative mx-auto w-full max-w-sm">
             <div className="absolute -inset-6 rounded-[2rem] bg-brand/10 blur-3xl" />
-            <div className="relative overflow-hidden rounded-2xl border bg-card/80 p-6 shadow-2xl ring-1 ring-white/5">
+            <Card className="relative gap-0 overflow-hidden rounded-2xl border bg-card/80 p-6 shadow-2xl ring-1 ring-white/5">
               <img src="/icon.png" alt="" className="mx-auto size-44 rounded-2xl ring-1 ring-white/10" />
               <div className="mt-6 space-y-1 text-center">
                 <div className="font-heading text-lg font-semibold tracking-tight">A cleaner save file</div>
@@ -137,11 +169,11 @@ export function StartScreen() {
                 </p>
               </div>
               <div className="mt-5 grid grid-cols-3 gap-2 text-center">
-                <Stat label="Items" value={info?.catalog.items ?? '—'} />
-                <Stat label="Recipes" value={info?.catalog.recipes ?? '—'} />
-                <Stat label="Titles" value={info?.catalog.titles ?? '—'} />
+                <Stat label="Items" value={info ? formatNumber(info.catalog.items) : '—'} />
+                <Stat label="Recipes" value={info ? formatNumber(info.catalog.recipes) : '—'} />
+                <Stat label="Titles" value={info ? formatNumber(info.catalog.titles) : '—'} />
               </div>
-            </div>
+            </Card>
           </div>
         </section>
 
@@ -155,7 +187,12 @@ export function StartScreen() {
                   : 'Open a file, or scan the usual game folders.'}
               </p>
             </div>
-            <Button variant="outline" size="sm" disabled={scanning} onClick={() => void refreshScan()}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || scanning}
+              onClick={() => void refreshScan(lastFolder ?? undefined)}
+            >
               {scanning ? <Spinner /> : <RefreshCw />}
               Rescan
             </Button>
@@ -164,7 +201,7 @@ export function StartScreen() {
           {scanning && scan.slots.length === 0 ? (
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {['first', 'second', 'third'].map((placeholder) => (
-                <div key={placeholder} className="h-44 animate-pulse rounded-xl border bg-card/40" />
+                <Skeleton key={placeholder} className="h-44 rounded-xl" />
               ))}
             </div>
           ) : scan.slots.length === 0 ? (
@@ -174,10 +211,10 @@ export function StartScreen() {
               description="Pick the folder that contains your DragonSword Awakening saves, or open a .db file directly."
               action={
                 <div className="flex gap-2">
-                  <Button size="sm" onClick={() => void chooseFile()}>
+                  <Button size="sm" disabled={busy} onClick={() => void chooseFile()}>
                     Open a file
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => void chooseFolder()}>
+                  <Button size="sm" variant="outline" disabled={busy || scanning} onClick={() => void chooseFolder()}>
                     Choose a folder
                   </Button>
                 </div>
@@ -186,30 +223,35 @@ export function StartScreen() {
           ) : (
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {scan.slots.map((slot) => (
-                <SlotCard key={slot.path} slot={slot} onOpen={() => void openSave(slot.path)} />
+                <SlotCard
+                  key={slot.path}
+                  slot={slot}
+                  disabled={busy}
+                  opening={openingPath === slot.path}
+                  onOpen={() => void openSlot(slot.path)}
+                />
               ))}
             </div>
           )}
         </section>
 
-        <footer className="mt-12 flex flex-wrap items-center justify-between gap-3 border-t pt-5 text-xs text-muted-foreground">
+        <Separator className="mt-12" />
+        <footer className="flex flex-wrap items-center justify-between gap-3 pt-5 text-xs text-muted-foreground">
           <span>Unofficial fan tool. Not affiliated with the game's publisher.</span>
-          <span className="font-mono">
-            v{info?.version ?? '0.1.0'} · {info?.platform ?? 'web'}
-          </span>
+          <span className="font-mono">{info ? `v${info.version} · ${info.platform}` : '—'}</span>
         </footer>
       </div>
-    </div>
+    </ScrollArea>
   );
 }
 
 function Feature({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
   return (
-    <div className="rounded-lg border bg-card/40 p-3">
+    <Card className="gap-0 rounded-lg border bg-card/40 p-3 shadow-none ring-0">
       <div className="mb-1 flex items-center gap-1.5 text-foreground [&_svg]:size-3.5 [&_svg]:text-brand">{icon}</div>
       <div className="text-xs font-medium text-foreground">{title}</div>
       <div className="mt-0.5 text-xs leading-snug">{text}</div>
-    </div>
+    </Card>
   );
 }
 
@@ -222,40 +264,60 @@ function Stat({ label, value }: { label: string; value: number | string }) {
   );
 }
 
-function SlotCard({ slot, onOpen }: { slot: SlotInfo; onOpen: () => void }) {
+function SlotCard({
+  slot,
+  disabled,
+  opening,
+  onOpen,
+}: {
+  slot: SlotInfo;
+  disabled: boolean;
+  opening: boolean;
+  onOpen: () => void;
+}) {
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="group overflow-hidden rounded-xl border bg-card/60 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg"
-    >
-      <div className="relative aspect-[16/7] overflow-hidden bg-gradient-to-br from-brand/20 via-background to-background">
-        {slot.screenshot ? (
-          <img src={slot.screenshot} alt="" className="size-full object-cover" />
-        ) : (
-          <div className="flex size-full flex-col items-center justify-center gap-1.5 text-muted-foreground/70">
-            <Swords className="size-7 text-brand/70" />
-            <span className="text-xs tracking-[0.16em] uppercase">No screenshot</span>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onOpen}
+          className="group overflow-hidden rounded-xl border bg-card/60 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:border-brand/40 hover:shadow-lg disabled:pointer-events-none disabled:opacity-60"
+        >
+          <div className="relative aspect-[16/7] overflow-hidden bg-linear-to-br from-brand/20 via-background to-background">
+            {slot.screenshot ? (
+              <img src={slot.screenshot} alt="" className="size-full object-cover" />
+            ) : (
+              <div className="flex size-full flex-col items-center justify-center gap-1.5 text-muted-foreground/70">
+                <Swords className="size-7 text-brand/70" />
+                <span className="text-xs tracking-[0.16em] uppercase">No screenshot</span>
+              </div>
+            )}
+            <Badge className="absolute top-2 left-2 border-black/20 bg-black/55 text-white backdrop-blur">
+              Slot {slot.slot}
+            </Badge>
           </div>
-        )}
-        <Badge className="absolute top-2 left-2 border-black/20 bg-black/55 text-white backdrop-blur">
-          Slot {slot.slot}
-        </Badge>
-      </div>
-      <div className="flex items-center justify-between gap-3 p-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium">Account {slot.accountId}</div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {formatDate(slot.modifiedMs)} · {formatBytes(slot.size)}
+          <div className="flex items-center justify-between gap-3 p-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">Account {slot.accountId}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                {formatDate(slot.modifiedMs)} · {formatBytes(slot.size)}
+              </div>
+            </div>
+            {opening ? (
+              <Spinner className="size-4 shrink-0 text-brand" />
+            ) : (
+              <ChevronRight
+                className={cn(
+                  'size-4 shrink-0 text-muted-foreground transition-transform',
+                  'group-hover:translate-x-0.5 group-hover:text-brand',
+                )}
+              />
+            )}
           </div>
-        </div>
-        <ChevronRight
-          className={cn(
-            'size-4 shrink-0 text-muted-foreground transition-transform',
-            'group-hover:translate-x-0.5 group-hover:text-brand',
-          )}
-        />
-      </div>
-    </button>
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-md font-mono text-xs break-all">{slot.path}</TooltipContent>
+    </Tooltip>
   );
 }

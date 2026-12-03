@@ -1,27 +1,43 @@
 import { Gem, Lock, Sparkles } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { EmptyPanel } from '@/components/common';
+import { useDeferredValue, useMemo, useState } from 'react';
+import { EmptyPanel, Pager } from '@/components/common';
 import { NumberField, SearchField } from '@/components/fields';
 import { ItemIcon } from '@/components/item-icon';
 import { PageHeader, Panel, Toolbar } from '@/components/page';
-import { CountPill, InfoNote, StatTile } from '@/components/summary';
+import { InfoNote, StatTile } from '@/components/summary';
 import { Badge } from '@/components/ui/badge';
+import { Card, CardContent } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { MAX_STAT } from '@/lib/limits';
 import { compareDbid, formatNumber, itemName, useApp } from '@/lib/store';
 
+const PAGE_SIZE = 48;
+
 export function GemsScreen() {
   const gems = useApp((state) => state.gems);
-  const save = useApp((state) => state.save);
+  const hasSave = useApp((state) => state.save !== null);
   const language = useApp((state) => state.settings.language);
   const compactRows = useApp((state) => state.settings.compactRows);
   const showUnknown = useApp((state) => state.settings.showUnknown);
-  const pending = useApp((state) => state.pending);
+  const busy = useApp((state) => state.pending !== null);
   const setGem = useApp((state) => state.setGem);
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const [page, setPage] = useState(0);
+
+  const { locked, statCids } = useMemo(() => {
+    let lockedCount = 0;
+    const stats = new Set<number>();
+    for (const gem of gems) {
+      if (gem.isLock) lockedCount += 1;
+      if (gem.statInfoCid) stats.add(gem.statInfoCid);
+    }
+    return { locked: lockedCount, statCids: stats };
+  }, [gems]);
 
   const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = deferredQuery.trim().toLowerCase();
     return gems
       .filter((gem) => {
         if (!showUnknown && !gem.item.known) return false;
@@ -35,13 +51,19 @@ export function GemsScreen() {
         );
       })
       .sort((left, right) => left.cid - right.cid || compareDbid(left.dbid, right.dbid));
-  }, [gems, query, showUnknown]);
+  }, [gems, deferredQuery, showUnknown]);
 
-  const locked = gems.filter((gem) => gem.isLock).length;
-  const statCids = new Set(gems.map((gem) => gem.statInfoCid).filter(Boolean));
-  const busy = pending !== null;
+  if (!hasSave) return null;
 
-  if (!save) return null;
+  const trimmedQuery = query.trim();
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const safePage = Math.min(page, pages - 1);
+  const visible = rows.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+  const matchDetail = trimmedQuery
+    ? `Search: ${trimmedQuery}`
+    : !showUnknown && rows.length < gems.length
+      ? 'Unknown gems hidden'
+      : 'No search applied';
 
   return (
     <div className="space-y-5">
@@ -59,16 +81,18 @@ export function GemsScreen() {
           detail="Across all gems"
         />
         <StatTile icon={<Lock />} label="Locked" value={formatNumber(locked)} detail="Protected in game" />
-        <StatTile
-          icon={<Gem />}
-          label="Matching"
-          value={formatNumber(rows.length)}
-          detail={query ? `Search: ${query}` : 'No search applied'}
-        />
+        <StatTile icon={<Gem />} label="Matching" value={formatNumber(rows.length)} detail={matchDetail} />
       </div>
 
       <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder="Search by name, CID, DBID or stat CID" />
+        <SearchField
+          value={query}
+          onChange={(value) => {
+            setQuery(value);
+            setPage(0);
+          }}
+          placeholder="Search by name, CID, DBID or stat CID"
+        />
         <Badge variant="outline" className="ml-auto">
           {formatNumber(rows.length)} matching
         </Badge>
@@ -85,61 +109,83 @@ export function GemsScreen() {
           }
         />
       ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {rows.map((gem) => (
-            <div key={gem.dbid} className="rounded-xl border bg-card/70 p-3 shadow-xs">
-              <div className="flex items-center gap-3">
-                <ItemIcon item={gem.item} size={compactRows ? 34 : 42} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium" title={itemName(gem.item, language)}>
-                    {itemName(gem.item, language)}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className="font-mono">CID {gem.cid}</span>
-                    <span>·</span>
-                    <span className="font-mono">DBID {gem.dbid}</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">Lock</span>
-                  <Switch
-                    checked={gem.isLock}
-                    disabled={busy}
-                    aria-label="Lock gem"
-                    onCheckedChange={(checked) => void setGem(gem.dbid, 'isLock', checked ? 1 : 0)}
-                  />
-                </div>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2 border-t pt-2">
-                <div className="space-y-1">
-                  <span className="block text-xs text-muted-foreground">Stat info CID</span>
-                  <NumberField
-                    value={gem.statInfoCid}
-                    onCommit={(value) => void setGem(gem.dbid, 'statInfoCid', value)}
-                    max={MAX_STAT}
-                    disabled={busy}
-                    className="w-full text-left"
-                    ariaLabel="Gem stat info CID"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <span className="block text-xs text-muted-foreground">Item CID</span>
-                  <NumberField
-                    value={gem.cid}
-                    onCommit={(value) => void setGem(gem.dbid, 'itemCid', value)}
-                    max={MAX_STAT}
-                    disabled={busy}
-                    className="w-full text-left"
-                    ariaLabel="Gem item CID"
-                  />
-                </div>
-              </div>
-              <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-                <span className="capitalize">{gem.item.grade || gem.item.category}</span>
-                <CountPill>tb_gem</CountPill>
-              </div>
-            </div>
-          ))}
+        <div className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {visible.map((gem) => {
+              const name = itemName(gem.item, language);
+              const lockId = `gem-lock-${gem.dbid}`;
+              const statId = `gem-stat-${gem.dbid}`;
+              const cidId = `gem-cid-${gem.dbid}`;
+              return (
+                <Card key={gem.dbid} className="gap-0 border bg-card/70 py-0 shadow-xs ring-0">
+                  <CardContent className="p-3">
+                    <div className="flex items-center gap-3">
+                      <ItemIcon item={gem.item} size={compactRows ? 34 : 42} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium" title={name}>
+                          {name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <span className="font-mono">CID {gem.cid}</span>
+                          <span>·</span>
+                          <span className="font-mono break-all">DBID {gem.dbid}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Label htmlFor={lockId} className="cursor-pointer text-xs font-normal text-muted-foreground">
+                          Lock
+                        </Label>
+                        <Switch
+                          id={lockId}
+                          checked={gem.isLock}
+                          disabled={busy}
+                          aria-label={`Lock ${name} (${gem.dbid})`}
+                          onCheckedChange={(checked) => void setGem(gem.dbid, 'isLock', checked ? 1 : 0)}
+                        />
+                      </div>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2 border-t pt-2">
+                      <div className="space-y-1">
+                        <Label htmlFor={statId} className="block text-xs font-normal text-muted-foreground">
+                          Stat info CID
+                        </Label>
+                        <NumberField
+                          id={statId}
+                          value={gem.statInfoCid}
+                          onCommit={(value) => setGem(gem.dbid, 'statInfoCid', value)}
+                          max={MAX_STAT}
+                          disabled={busy}
+                          className="w-full text-left"
+                          ariaLabel={`${name} (${gem.dbid}) stat info CID`}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor={cidId} className="block text-xs font-normal text-muted-foreground">
+                          Item CID
+                        </Label>
+                        <NumberField
+                          id={cidId}
+                          value={gem.cid}
+                          onCommit={(value) => setGem(gem.dbid, 'itemCid', value)}
+                          max={MAX_STAT}
+                          disabled={busy}
+                          className="w-full text-left"
+                          ariaLabel={`${name} (${gem.dbid}) item CID`}
+                        />
+                      </div>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+                      <span className="capitalize">{gem.item.grade || gem.item.category}</span>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        tb_gem
+                      </Badge>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+          {pages > 1 && <Pager page={safePage} pages={pages} total={rows.length} onPage={setPage} />}
         </div>
       )}
 

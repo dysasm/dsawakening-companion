@@ -173,12 +173,20 @@ export async function setAdventure(field: string, value: number): Promise<void> 
   await invoke('adventure_set', { field, value });
 }
 
+export async function setAdventureBatch(entries: { field: string; value: number }[]): Promise<void> {
+  await invoke('adventure_set_batch', { entries });
+}
+
 export async function currencies(): Promise<Currency[]> {
   return invoke<Currency[]>('currencies_get');
 }
 
 export async function setCurrency(cid: number, amount: number): Promise<void> {
   await invoke('currency_set', { cid, amount });
+}
+
+export async function setCurrencies(entries: { cid: number; amount: number }[]): Promise<void> {
+  await invoke('currencies_set', { entries });
 }
 
 export async function inventory(): Promise<Stack[]> {

@@ -18,8 +18,13 @@ function mediaDark(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia(DARK_QUERY).matches;
 }
 
+function normalizeTheme(raw: unknown): ThemePreference {
+  return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const preference = useApp((state) => state.settings.theme);
+  const rawPreference = useApp((state) => state.settings.theme);
+  const preference = normalizeTheme(rawPreference);
   const setSettings = useApp((state) => state.setSettings);
   const [media, setMedia] = useState(mediaDark);
 

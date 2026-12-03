@@ -1,24 +1,28 @@
 import { Check, ChevronDown, FileUp, FolderOpen, LogOut, Save, Undo2 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Button } from '@/components/ui/button';
+import { useShallow } from 'zustand/react/shallow';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { pickFolder, pickSaveFile } from '@/lib/api';
 import { formatDate, useApp } from '@/lib/store';
 import type { SlotInfo } from '@/lib/types';
@@ -30,7 +34,18 @@ type Leave = { kind: 'close' } | { kind: 'switch'; path: string };
 // Which save is open and what can be done with it: switch to another slot,
 // close it, or write it.
 export function TopBar() {
-  const save = useApp((state) => state.save);
+  const save = useApp(
+    useShallow((state) =>
+      state.save
+        ? {
+            path: state.save.path,
+            accountId: state.save.accountId,
+            slot: state.save.slot,
+            undoDepth: state.save.undoDepth,
+          }
+        : null,
+    ),
+  );
   const dirty = useApp((state) => state.dirty);
   const draftCount = useApp((state) => state.draftCount);
   const pending = useApp((state) => state.pending);
@@ -43,24 +58,32 @@ export function TopBar() {
   const discardCurrent = useApp((state) => state.discardCurrent);
   const [leaving, setLeaving] = useState<Leave | null>(null);
 
+  const finish = useCallback(
+    async (next: Leave): Promise<void> => {
+      if (next.kind === 'close') await closeCurrent();
+      else await openSave(next.path);
+    },
+    [closeCurrent, openSave],
+  );
+
+  const leave = useCallback(
+    (next: Leave): void => {
+      const state = useApp.getState();
+      if (state.dirty || state.draftCount > 0 || (state.pending !== null && state.pending !== 'Copying backup')) {
+        setLeaving(next);
+      } else {
+        void finish(next);
+      }
+    },
+    [finish],
+  );
+
   if (!save) return null;
 
   const hasChanges = dirty || draftCount > 0;
+  const busy = pending !== null;
   const writing = pending === 'Writing save';
-
-  function leave(next: Leave): void {
-    const state = useApp.getState();
-    if (state.dirty || state.draftCount > 0 || (state.pending !== null && state.pending !== 'Copying backup')) {
-      setLeaving(next);
-    } else {
-      void finish(next);
-    }
-  }
-
-  async function finish(next: Leave): Promise<void> {
-    if (next.kind === 'close') await closeCurrent();
-    else await openSave(next.path);
-  }
+  const canUndo = Boolean(lastEdit) || save.undoDepth > 0;
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b bg-sidebar px-3">
@@ -72,48 +95,79 @@ export function TopBar() {
       </span>
       <SaveSwitcher current={save.path} label={`Account ${save.accountId} · Slot ${save.slot}`} onPick={leave} />
       <span className="flex-1" />
-      <Button variant="ghost" size="sm" title="Close this save" onClick={() => leave({ kind: 'close' })}>
-        <LogOut />
-        Close
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={!lastEdit || pending !== null}
-        title={lastEdit ? `Undo ${lastEdit.label.toLowerCase()} (Ctrl+Z)` : 'Nothing to undo since the last save'}
-        onClick={() => void undoLast()}
-      >
-        <Undo2 />
-        Undo
-      </Button>
-      <Button
-        size="sm"
-        variant={hasChanges ? 'default' : 'outline'}
-        className={cn('min-w-20', hasChanges && 'bg-brand text-brand-foreground hover:bg-brand/90')}
-        disabled={writing}
-        title="Write the save file (Ctrl+S)"
-        onClick={() => void saveNow()}
-      >
-        {writing ? <Spinner /> : <Save />}
-        {writing ? 'Writing…' : 'Save'}
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => leave({ kind: 'close' })}>
+            <LogOut />
+            Close
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Close this save</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex">
+            <Button variant="ghost" size="sm" disabled={!canUndo || busy} onClick={() => void undoLast()}>
+              <Undo2 />
+              Undo
+            </Button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>
+          {lastEdit ? (
+            <>
+              Undo {lastEdit.label.toLowerCase()}
+              <KbdGroup>
+                <Kbd>Ctrl</Kbd>
+                <Kbd>Z</Kbd>
+              </KbdGroup>
+            </>
+          ) : (
+            'Nothing to undo since the last save'
+          )}
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            size="sm"
+            variant={hasChanges ? 'default' : 'outline'}
+            className={cn('min-w-20', hasChanges && 'bg-brand text-brand-foreground hover:bg-brand/90')}
+            disabled={writing}
+            onClick={() => void saveNow()}
+          >
+            {writing ? <Spinner /> : <Save />}
+            {writing ? 'Writing…' : 'Save'}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>
+          Write the save file
+          <KbdGroup>
+            <Kbd>Ctrl</Kbd>
+            <Kbd>S</Kbd>
+          </KbdGroup>
+        </TooltipContent>
+      </Tooltip>
 
-      <Dialog open={leaving !== null} onOpenChange={(open) => !open && setLeaving(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{leaving?.kind === 'switch' ? 'Open another save?' : 'Close this save?'}</DialogTitle>
-            <DialogDescription>
+      <AlertDialog open={leaving !== null} onOpenChange={(open) => !open && !busy && setLeaving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {leaving?.kind === 'switch' ? 'Open another save?' : 'Close this save?'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
               You have unsaved changes. Saving writes the encrypted file and keeps a timestamped backup. Discarding
               leaves the original file untouched.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="gap-2 sm:justify-between">
-            <Button variant="ghost" onClick={() => setLeaving(null)}>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2 sm:justify-between">
+            <Button variant="ghost" disabled={busy} onClick={() => setLeaving(null)}>
               Cancel
             </Button>
             <div className="flex gap-2">
               <Button
                 variant="outline"
+                disabled={busy}
                 onClick={() => {
                   const next = leaving;
                   setLeaving(null);
@@ -124,6 +178,7 @@ export function TopBar() {
                 Discard changes
               </Button>
               <Button
+                disabled={busy}
                 onClick={async () => {
                   const next = leaving;
                   if (next && (await saveNow())) {
@@ -132,12 +187,13 @@ export function TopBar() {
                   }
                 }}
               >
+                {writing && <Spinner />}
                 {leaving?.kind === 'switch' ? 'Save and open' : 'Save and close'}
               </Button>
             </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </header>
   );
 }
@@ -151,8 +207,15 @@ function SaveSwitcher({ current, label, onPick }: { current: string; label: stri
   const refreshScan = useApp((state) => state.refreshScan);
   const setSettings = useApp((state) => state.setSettings);
 
-  const accounts = new Map<string, SlotInfo[]>();
-  for (const slot of scan.slots) accounts.set(slot.accountId, [...(accounts.get(slot.accountId) ?? []), slot]);
+  const accounts = useMemo(() => {
+    const map = new Map<string, SlotInfo[]>();
+    for (const slot of scan.slots) {
+      const list = map.get(slot.accountId);
+      if (list) list.push(slot);
+      else map.set(slot.accountId, [slot]);
+    }
+    return [...map.entries()];
+  }, [scan.slots]);
 
   async function openFile(): Promise<void> {
     try {
@@ -175,13 +238,18 @@ function SaveSwitcher({ current, label, onPick }: { current: string; label: stri
   }
 
   return (
-    <DropdownMenu onOpenChange={(open) => open && lastFolder && void refreshScan(lastFolder, true)}>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" title={current} className="font-normal">
-          {label}
-          <ChevronDown className="text-muted-foreground" />
-        </Button>
-      </DropdownMenuTrigger>
+    <DropdownMenu onOpenChange={(open) => open && void refreshScan(lastFolder ?? undefined, true)}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="font-normal">
+              {label}
+              <ChevronDown className="text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{current}</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="start" className="w-72">
         {scanning && scan.slots.length === 0 && (
           <div className="flex items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground">
@@ -189,8 +257,8 @@ function SaveSwitcher({ current, label, onPick }: { current: string; label: stri
             Looking for saves…
           </div>
         )}
-        {[...accounts].map(([account, slots]) => (
-          <div key={account}>
+        {accounts.map(([account, slots]) => (
+          <DropdownMenuGroup key={account}>
             <DropdownMenuLabel className="text-xs text-muted-foreground">Account {account}</DropdownMenuLabel>
             {slots.map((slot) => (
               <DropdownMenuItem
@@ -202,7 +270,7 @@ function SaveSwitcher({ current, label, onPick }: { current: string; label: stri
                 <span className="ml-auto text-xs text-muted-foreground">{formatDate(slot.modifiedMs)}</span>
               </DropdownMenuItem>
             ))}
-          </div>
+          </DropdownMenuGroup>
         ))}
         {scan.slots.length > 0 && <DropdownMenuSeparator />}
         <DropdownMenuItem onSelect={() => void openFile()}>

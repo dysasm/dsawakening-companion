@@ -71,9 +71,10 @@ impl SettingsStore {
         &self.current
     }
 
-    pub fn replace(&mut self, settings: Settings) -> Result<Settings, String> {
-        settings.validate()?;
-        write_atomic(&self.path, &settings)?;
+    pub fn replace(&mut self, settings: Settings) -> dsa_core::Result<Settings> {
+        settings.validate().map_err(dsa_core::Error::invalid)?;
+        write_atomic(&self.path, &settings)
+            .map_err(|message| dsa_core::Error::Io(std::io::Error::other(message)))?;
         self.current = settings.clone();
         Ok(settings)
     }
@@ -83,9 +84,18 @@ fn write_atomic(path: &Path, settings: &Settings) -> Result<(), String> {
     let directory = path
         .parent()
         .ok_or_else(|| "settings path has no parent".to_string())?;
-    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    if !directory.as_os_str().is_empty() {
+        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    }
     let temporary = path.with_extension("json.tmp");
     let text = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
-    fs::write(&temporary, text).map_err(|error| error.to_string())?;
-    fs::rename(&temporary, path).map_err(|error| error.to_string())
+    if let Err(error) = fs::write(&temporary, text) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
