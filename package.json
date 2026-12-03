@@ -20,7 +20,8 @@
     "typecheck": "pnpm -r typecheck",
     "preview:ui": "pnpm --filter @dsa/desktop exec vite build --mode preview && pnpm --filter @dsa/desktop exec vite preview --mode preview",
     "desktop:win": "scripts/build-windows.sh",
-    "test:ui": "pnpm --filter @dsa/desktop test:ui"
+    "test:ui": "pnpm --filter @dsa/desktop test:ui",
+    "readme:images": "DSA_README_IMAGES=1 pnpm --filter @dsa/desktop test:ui test/ui/readme"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.2",

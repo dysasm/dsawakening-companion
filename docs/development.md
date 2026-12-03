@@ -75,8 +75,10 @@ pnpm test:ui -u                                # accept changed screenshots
 ```
 
 The tests run the real UI in Vitest's browser mode against a synthetic save: `dsa_core::testing` builds it from the game's schema (`crates/core/tests/data/save-schema.sql`, written by the `dump_schema` example) with made-up rows, and `test/ui/global-setup.ts` records what the backend answers for it, cached under `target/ui-fixture` until `crates/core` changes. No personal save is involved, and the save is the same on every run, so screenshots compare.
-- `test/ui/screens.test.ts` opens every screen at 1280×800 and 1920×1080, and `screens-fr.test.ts` every screen in French. Each runs the generic layout checks in `test/ui/layout.ts` (nothing cut off by the box it sits in, no collapsed aspect ratios, no scroll area that clips without scrolling, no sideways page scroll), fails on any console error or warning, and compares a screenshot.
+- `test/ui/screens.test.ts` opens every screen at 1280×800 and 1920×1080, and `screens-fr.test.ts` every screen in French. Each runs the generic layout checks in `test/ui/layout.ts` (nothing cut off by the box it sits in, no collapsed aspect ratios, no scroll area that clips without scrolling, no sideways page scroll), fails on any console error or warning or error toast, and compares a screenshot.
 - `test/ui/regressions.test.ts` has one test per UI bug reported, named by its number in `plan.md`.
+
+The README's pictures come from the same synthetic save: `pnpm readme:images` takes every screen, plus a hero's Skills tab, at 1440×900 in light and dark into `docs/images` (`test/ui/readme/`, skipped in ordinary runs). Take them again when a screen changes visibly, for example before a release.
 
 Screenshots are compared only on Linux, where the committed ones were made; Windows draws text differently. The first run needs Chromium: `pnpm --filter @dsa/desktop exec playwright install chromium`.
 

@@ -4,7 +4,7 @@
 // map's edits, which are kept so they show until "saved". Used by
 // preview.html and by the UI tests (test/ui), never by the app.
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
-import type { Settings } from '@/lib/types';
+import type { RawPage, Settings } from '@/lib/types';
 
 export type Fixture = Record<string, unknown>;
 
@@ -95,6 +95,25 @@ export function installPreviewBackend({ fixture, settings: initial, onUnrecorded
       if (PER_ID.has(command)) {
         const id = String((args as { id: number }).id);
         return (fixture[command] as Record<string, unknown> | undefined)?.[id] ?? [];
+      }
+      if (command === 'raw_page') {
+        // Only each table's first page is recorded; a search filters it, and
+        // later pages are empty.
+        const { table, offset, search } = args as { table: string; offset: number; search: string | null };
+        const recorded = (fixture[command] as Record<string, RawPage> | undefined)?.[table];
+        if (!recorded) return null;
+        const needle = search?.toLowerCase() ?? '';
+        const rows = recorded.rows.filter(
+          (row) =>
+            !needle || row.cells.some((cell) => 'value' in cell && String(cell.value).toLowerCase().includes(needle)),
+        );
+        return {
+          ...recorded,
+          offset,
+          search,
+          rows: offset === 0 ? rows : [],
+          total: needle ? rows.length : recorded.total,
+        };
       }
       if (command === 'equipment_roll_choices') {
         const { cid, enchant } = args as { cid: number; enchant: number };

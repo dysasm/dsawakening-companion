@@ -176,7 +176,9 @@ fn seed_rows(conn: &Connection) -> Result<()> {
     let data = GameData::shared();
 
     conn.execute(
-        "INSERT INTO tb_user (USER_DBID, SKIP_CACHE, USER_DB_VERSION, TITLE_CID) VALUES (?, NULL, 0, 0)",
+        // Standing in region 100, as a real save early in the story does.
+        "INSERT INTO tb_user (USER_DBID, SKIP_CACHE, USER_DB_VERSION, TITLE_CID, REGION_CID, SECTION_UID, POS_X, POS_Y, POS_Z)
+         VALUES (?, NULL, 0, 0, 100, 2092110000100, 123870, 141443, 4955)",
         [USER],
     )?;
     conn.execute(

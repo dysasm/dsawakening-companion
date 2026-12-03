@@ -11,6 +11,8 @@ export interface StartOptions {
   section?: Section;
   language?: Settings['language'];
   theme?: Settings['theme'];
+  /** Hide the synthetic save's deliberate consistency problems (for README pictures). */
+  clean?: boolean;
 }
 
 /** Console errors and warnings, page errors and unhandled rejections seen so far. */
@@ -32,10 +34,24 @@ function watchConsole(): void {
   window.addEventListener('unhandledrejection', (event) =>
     problems.push(`unhandledrejection: ${String(event.reason?.stack ?? event.reason)}`),
   );
+  // The store reports failed commands as error toasts, not on the console.
+  const seen = new WeakSet<Element>();
+  new MutationObserver(() => {
+    for (const toast of document.querySelectorAll('[data-sonner-toast][data-type="error"]')) {
+      if (seen.has(toast)) continue;
+      seen.add(toast);
+      problems.push(`error toast: ${toast.textContent?.trim()}`);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 /** Starts the app on the synthetic save and waits for it to settle. */
-export async function startApp({ section = 'overview', language = 'en', theme = 'dark' }: StartOptions = {}) {
+export async function startApp({
+  section = 'overview',
+  language = 'en',
+  theme = 'dark',
+  clean = false,
+}: StartOptions = {}) {
   watchConsole();
   // Tests compare positions and pixels; nothing may still be moving.
   const style = document.createElement('style');
@@ -50,6 +66,12 @@ export async function startApp({ section = 'overview', language = 'en', theme = 
   const response = await fetch('/__preview/fixture.json?name=synthetic');
   if (!response.ok) throw new Error(`the synthetic save's recording did not load (${response.status})`);
   const fixture: Fixture = await response.json();
+  if (clean) {
+    const current = fixture.save_current as { consistency?: Record<string, unknown[]> };
+    if (current.consistency) {
+      for (const key of Object.keys(current.consistency)) current.consistency[key] = [];
+    }
+  }
   installPreviewBackend({
     fixture,
     settings: {
