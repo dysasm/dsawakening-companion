@@ -1,5 +1,4 @@
 import type { CSSProperties } from 'react';
-import sprite from '@/assets/sprite.webp';
 import type { Item } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -7,6 +6,16 @@ import { cn } from '@/lib/utils';
 export const SPRITE_CELL = 128;
 /** Cells per sprite row, `COLUMNS` in scripts/gen-icons.mjs. */
 export const SPRITE_COLUMNS = 32;
+
+/** The sheet cell an item's offsets point at: 0 is the blank cell. */
+export function iconCell(item: Pick<Item, 'iconX' | 'iconY'>): number {
+  return Math.round(-item.iconX / SPRITE_CELL) + Math.round(-item.iconY / SPRITE_CELL) * SPRITE_COLUMNS;
+}
+
+/** The URL of one icon cell, served by the dev server and shipped by the build. */
+export function iconUrl(cell: number): string {
+  return `${import.meta.env.BASE_URL}${__DSA_ICON_DIR__}${cell}.webp`;
+}
 
 const CATEGORY_COLORS: Record<string, string> = {
   character: 'from-sky-500/25 to-sky-900/10 text-sky-300',
@@ -34,7 +43,9 @@ export function ItemIcon({
   /** A CSS image drawn under the icon, such as a skill's tinted disc. */
   underlay?: string;
 }) {
-  if (!item.icon) {
+  // Cell 0 is the sheet's blank cell: draw the letter tile instead.
+  const cell = item.icon ? iconCell(item) : 0;
+  if (cell <= 0) {
     const tone = CATEGORY_COLORS[item.category] ?? 'from-muted to-muted/40 text-muted-foreground';
     return (
       <div
@@ -51,10 +62,9 @@ export function ItemIcon({
     );
   }
 
-  // The cell is scaled through background-size and drawn from the border
-  // box, so a frame's border never shifts the icon off centre.
-  const scale = size / SPRITE_CELL;
-  const layers = (sprite: string, under: string) => (underlay ? `${sprite}, ${under}` : sprite);
+  // Each icon is its own small file (vite.config.ts, iconCells), drawn from
+  // the border box so a frame's border never shifts it off centre.
+  const layers = (icon: string, under: string) => (underlay ? `${icon}, ${under}` : icon);
   return (
     <div
       aria-hidden
@@ -63,9 +73,9 @@ export function ItemIcon({
         ...style,
         width: size,
         height: size,
-        backgroundImage: layers(`url(${sprite})`, underlay ?? ''),
-        backgroundSize: layers(`${SPRITE_COLUMNS * SPRITE_CELL * scale}px auto`, '100% 100%'),
-        backgroundPosition: layers(`${item.iconX * scale}px ${item.iconY * scale}px`, 'center'),
+        backgroundImage: layers(`url(${iconUrl(cell)})`, underlay ?? ''),
+        backgroundSize: layers(`${size}px ${size}px`, '100% 100%'),
+        backgroundPosition: layers('0 0', 'center'),
         backgroundRepeat: 'no-repeat',
         backgroundOrigin: 'border-box',
       }}
