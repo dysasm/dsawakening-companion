@@ -19,7 +19,7 @@ export default mergeConfig(
       // Each browser holds the app and its art; two keep the WSL machine responsive.
       maxWorkers: 2,
       testTimeout: 30_000,
-      env: { DSA_COMPARE_PIXELS: comparePixels ? '1' : '' },
+      env: { DSA_COMPARE_PIXELS: comparePixels ? '1' : '', DSA_README_IMAGES: process.env.DSA_README_IMAGES ?? '' },
       browser: {
         enabled: true,
         headless: true,

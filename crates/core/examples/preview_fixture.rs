@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use dsa_core::catalog::STAT_NAMES;
 use dsa_core::{Catalog, SaveSession};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,7 +34,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "consistency": session.consistency(),
         }),
     );
-    fixture.insert("raw_tables", serde_json::to_value(session.raw_tables()?)?);
+    let tables = session.raw_tables()?;
+    // The first page of each table, as the Raw database screen opens it.
+    let mut raw_pages = Map::new();
+    for table in &tables {
+        raw_pages.insert(
+            table.name.clone(),
+            serde_json::to_value(session.raw_page(&table.name, 0, 100, None)?)?,
+        );
+    }
+    fixture.insert("raw_tables", serde_json::to_value(&tables)?);
+    fixture.insert("raw_page", Value::Object(raw_pages));
     fixture.insert(
         "game_ui",
         serde_json::to_value(dsa_core::gamedata::game_ui())?,
