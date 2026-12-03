@@ -255,7 +255,7 @@ function BulkGearPanel({
 }) {
   const below = pieces.filter((piece) => piece.enchantLevel < maxEnchant(piece)).length;
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 *:shrink-0">
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 [scrollbar-gutter:stable] *:shrink-0">
       <div className="flex items-baseline justify-between">
         <h2 className="text-lg font-semibold tracking-tight">{pieces.length} pieces selected</h2>
         <Button size="xs" variant="ghost" onClick={onClear}>
@@ -328,7 +328,7 @@ function GearDetail({
   const change = (field: string) => (value: number) => void setEquipment(piece.dbid, field, value);
 
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 *:shrink-0">
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 [scrollbar-gutter:stable] *:shrink-0">
       <div
         className="relative flex aspect-[460/200] items-center overflow-hidden rounded-lg bg-cover bg-center p-3"
         style={{ backgroundImage: `url(${gradeCard(piece.item.grade)})` }}
@@ -374,7 +374,11 @@ function GearDetail({
       </div>
 
       {choices === null ? (
-        <div className="flex justify-center p-4">
+        // As tall as the lists it stands in for, so nothing below moves when they arrive.
+        <div
+          className="flex items-center justify-center"
+          style={{ minHeight: `${(1 + piece.subStatCids.filter(Boolean).length) * 4.75}rem` }}
+        >
           <Spinner />
         </div>
       ) : (
@@ -553,21 +557,35 @@ function groupChoices(choices: RollChoice[]): [string, RollChoice[]][] {
   return groups.filter(([, members]) => members.length > 0);
 }
 
+/** Roll choices by `cid:enchant`: they come from fixed game tables, so a revisit needs no call. */
+const rollChoiceCache = new Map<string, RollChoices | null>();
+
+/**
+ * A piece's roll choices. While a new enchant level's values load, the
+ * previous level's stay on screen, so the lists do not blink out.
+ */
 function useRollChoices(piece: Equipment | null): RollChoices | null {
-  const [choices, setChoices] = useState<{ key: string; value: RollChoices | null } | null>(null);
   const key = piece ? `${piece.cid}:${piece.enchantLevel}` : null;
+  const [loaded, setLoaded] = useState<{ cid: number; value: RollChoices | null } | null>(null);
+  const cached = key !== null ? rollChoiceCache.get(key) : undefined;
   useEffect(() => {
-    if (!piece) return;
+    if (!piece || key === null || rollChoiceCache.has(key)) return;
     let live = true;
+    const cid = piece.cid;
+    const done = (value: RollChoices | null) => {
+      rollChoiceCache.set(key, value);
+      if (live) setLoaded({ cid, value });
+    };
     api
-      .equipmentRollChoices(piece.cid, piece.enchantLevel)
-      .then((value) => live && setChoices({ key: `${piece.cid}:${piece.enchantLevel}`, value }))
-      .catch(() => live && setChoices({ key: `${piece.cid}:${piece.enchantLevel}`, value: null }));
+      .equipmentRollChoices(cid, piece.enchantLevel)
+      .then(done)
+      .catch(() => done(null));
     return () => {
       live = false;
     };
-  }, [piece]);
-  return choices && choices.key === key ? choices.value : null;
+  }, [piece, key]);
+  if (cached !== undefined) return cached;
+  return loaded && piece && loaded.cid === piece.cid ? loaded.value : null;
 }
 
 function RollSelect({
