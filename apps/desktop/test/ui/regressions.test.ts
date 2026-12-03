@@ -115,17 +115,33 @@ describe('inventory', () => {
     await click(open);
     await until(() => document.querySelectorAll('[role="dialog"] button[aria-pressed]').length > 4, 'the catalog');
     const dialog = document.querySelector('[role="dialog"]');
-    const buttons = () =>
+    const options = () => document.querySelectorAll('[role="dialog"] button[aria-pressed]');
+    // The dialog and its footer never move. The picked list opens with the
+    // first pick (taking room from the catalog); its own buttons then stay put.
+    const footer = () =>
       Object.fromEntries(
-        [...(dialog?.querySelectorAll('button:not([aria-pressed])') ?? [])]
-          .filter((button) => button.textContent?.trim())
-          .map((button, index) => [`button ${index}`, button]),
+        [...(dialog?.querySelectorAll('[data-slot="dialog-footer"] button') ?? [])].map((button, index) => [
+          `footer ${index}`,
+          button,
+        ]),
       );
-    const before = rects({ dialog, ...buttons() });
-    for (let index = 0; index < 4; index += 1) {
-      const options = document.querySelectorAll('[role="dialog"] button[aria-pressed]');
-      await click(options[index], index === 0 ? [] : ['Control']);
-      expect(rects({ dialog, ...buttons() })).toEqual(before);
+    const panel = () =>
+      Object.fromEntries(
+        [...(dialog?.querySelectorAll('button:not([aria-pressed]):not([data-slot="dialog-close"])') ?? [])]
+          .filter((button) => !button.closest('[data-slot="dialog-footer"]') && button.textContent?.trim())
+          .map((button, index) => [`panel ${index}`, button]),
+      );
+    const frame = rects({ dialog, ...footer() });
+    // Nothing picked: one line, not an empty box.
+    expect(Object.keys(panel())).toEqual([]);
+    await click(options()[0]);
+    expect(rects({ dialog, ...footer() })).toEqual(frame);
+    const controls = rects(panel());
+    expect(Object.keys(controls).length).toBeGreaterThan(0);
+    for (let index = 1; index < 4; index += 1) {
+      await click(options()[index], ['Control']);
+      expect(rects({ dialog, ...footer() })).toEqual(frame);
+      expect(rects(panel())).toEqual(controls);
     }
     expect(layoutProblems()).toEqual([]);
     await userEvent.keyboard('{Escape}');
