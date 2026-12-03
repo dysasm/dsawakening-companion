@@ -743,7 +743,6 @@ function SkillDetail({
   busy: boolean;
 }) {
   const setSkill = useApp((state) => state.setSkill);
-  const removeSkill = useApp((state) => state.removeSkill);
   const max = skillLimit(character.limits, skill.typeValue);
   const name = skillName(skill, language);
   const description = language === 'fr' ? skill.info?.descFr : skill.info?.descEn;
@@ -835,16 +834,6 @@ function SkillDetail({
                 onClick={() => void setSkill(character.cid, skill.typeValue, max)}
               >
                 Max {max}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                title="Remove this skill's save row"
-                disabled={busy}
-                onClick={() => void removeSkill(character.cid, skill.typeValue)}
-              >
-                <Trash2 />
-                <span className="sr-only">Remove skill row</span>
               </Button>
             </div>
           ) : (

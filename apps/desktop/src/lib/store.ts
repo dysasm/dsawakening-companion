@@ -186,7 +186,6 @@ export interface AppActions {
   removeCharacter(cid: number): Promise<void>;
   setSkill(cid: number, typeValue: number, level: number): Promise<void>;
   maxCharacter(cid: number): Promise<void>;
-  removeSkill(cid: number, typeValue: number): Promise<void>;
   setTeamSlot(pageId: number, slot: number, cid: number): Promise<void>;
   setEquipment(dbid: string, field: string, value: number): Promise<void>;
   setEquipmentGem(dbid: string, gemDbid: string): Promise<void>;
@@ -1048,19 +1047,6 @@ export const useApp = create<Store>((set, get) => {
       await attempt(
         'Updating skill',
         () => api.setSkill(cid, typeValue, level),
-        async () => {
-          await read(
-            () => api.skills(cid),
-            (skills) => set({ skills }),
-          );
-        },
-      );
-    },
-
-    async removeSkill(cid, typeValue) {
-      await attempt(
-        'Removing skill',
-        () => api.removeSkill(cid, typeValue),
         async () => {
           await read(
             () => api.skills(cid),

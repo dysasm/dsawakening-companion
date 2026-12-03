@@ -232,10 +232,6 @@ export async function setSkill(cid: number, typeValue: number, level: number): P
   await invoke('skill_set', { cid, typeValue, level });
 }
 
-export async function removeSkill(cid: number, typeValue: number): Promise<void> {
-  await invoke('skill_remove', { cid, typeValue });
-}
-
 export async function teams(): Promise<TeamPage[]> {
   return invoke<TeamPage[]>('teams_get');
 }

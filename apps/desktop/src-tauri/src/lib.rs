@@ -540,11 +540,6 @@ fn skill_set(
 }
 
 #[tauri::command]
-fn skill_remove(state: State<'_, AppState>, cid: i64, type_value: i64) -> CommandResult<()> {
-    game(&state, |game| game.remove_skill(cid, type_value))
-}
-
-#[tauri::command]
 fn teams_get(state: State<'_, AppState>) -> CommandResult<Vec<TeamPage>> {
     game(&state, |game| game.teams())
 }
@@ -858,7 +853,6 @@ pub fn run() {
             character_remove,
             skills_get,
             skill_set,
-            skill_remove,
             teams_get,
             team_slot_set,
             loadout_get,
