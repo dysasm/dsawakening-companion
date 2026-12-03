@@ -46,6 +46,9 @@ const SKILL_TYPES: [i64; 8] = [1, 2, 3, 4, 5, 6, 7, 801];
 
 const GOLD_CID: i64 = 1_000_001;
 
+/// The most karma or equipment one request creates of a single item.
+const MAX_CREATE: i64 = 99;
+
 /// `tb_equip_mount`'s gear slots, named after `EquipmentData.PartsType`.
 const GEAR_COLUMNS: [&str; 5] = ["ACC_HEAD", "ACC_CHEST", "ACC_LEG", "ACC_HAND", "ACC_FOOT"];
 
@@ -1301,6 +1304,83 @@ impl<'a> Game<'a> {
             .collect()
     }
 
+    /// Every karma the editor can create.
+    pub fn karma_catalog(&self) -> Vec<Item> {
+        Growth::shared()
+            .karma_cids()
+            .into_iter()
+            .map(|cid| self.catalog.lookup_hint(cid, "material"))
+            .collect()
+    }
+
+    /// Every equipment item the editor can create, as the game would.
+    pub fn equipment_catalog(&self) -> Vec<Item> {
+        Growth::shared()
+            .equipment_cids()
+            .into_iter()
+            .map(|cid| self.catalog.lookup_hint(cid, "equipment"))
+            .collect()
+    }
+
+    /// Creates `count` new karma of each CID, as a chest would: level 1 and
+    /// no breakthrough. Returns how many rows it made.
+    pub fn create_karma(&mut self, entries: &[(i64, i64)]) -> Result<i64> {
+        let known = Growth::shared().karma_cids();
+        for &(cid, count) in entries {
+            if !known.contains(&cid) {
+                return Err(Error::invalid(format!("{cid} is not a karma the game has")));
+            }
+            if !(1..=MAX_CREATE).contains(&count) {
+                return Err(Error::invalid(format!(
+                    "create between 1 and {MAX_CREATE} at a time"
+                )));
+            }
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut made = 0;
+        for &(cid, count) in entries {
+            for _ in 0..count {
+                self.add_karma(cid)?;
+                made += 1;
+            }
+        }
+        transaction.commit()?;
+        if made > 0 {
+            self.touch();
+        }
+        Ok(made)
+    }
+
+    /// Creates `count` new pieces of each equipment CID, as a drop would:
+    /// +0 with stats rolled by the game's weights. Returns how many it made.
+    pub fn create_equipment(&mut self, entries: &[(i64, i64)]) -> Result<i64> {
+        for &(cid, count) in entries {
+            if Growth::shared().equipment(cid).is_none() {
+                return Err(Error::invalid(format!(
+                    "{cid} is not equipment the game creates"
+                )));
+            }
+            if !(1..=MAX_CREATE).contains(&count) {
+                return Err(Error::invalid(format!(
+                    "create between 1 and {MAX_CREATE} at a time"
+                )));
+            }
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut made = 0;
+        for &(cid, count) in entries {
+            for _ in 0..count {
+                self.add_equipment(cid)?;
+                made += 1;
+            }
+        }
+        transaction.commit()?;
+        if made > 0 {
+            self.touch();
+        }
+        Ok(made)
+    }
+
     pub fn categories(&self) -> Vec<crate::catalog::Category> {
         self.catalog.categories().to_vec()
     }
@@ -2164,10 +2244,17 @@ impl<'a> Game<'a> {
                 return Err(Error::invalid("this save has no stat value columns"));
             }
         }
+        let cid: i64 = self
+            .current_i64(
+                "SELECT ITEM_CID FROM tb_equipment WHERE USER_DBID=? AND ITEM_DBID=?",
+                params![self.user_id, dbid],
+            )?
+            .ok_or_else(|| Error::invalid("that equipment piece is not present in this save"))?;
+        let enchant = gamedata::enchant_table(GameData::shared(), cid);
         let max = if column == "IS_LOCK" {
             1
         } else if column == "ENCHANT_LEVEL" {
-            MAX_ENCHANT
+            enchant.map_or(MAX_ENCHANT, |(max, _)| max)
         } else if column == "EXP" {
             MAX_EQUIP_EXP
         } else {
@@ -2185,12 +2272,57 @@ impl<'a> Game<'a> {
                 "{field} must be between 0 and {max}"
             )));
         }
+        if column == "ENCHANT_LEVEL" {
+            // An enchant change writes the EXP that starts the new level, so
+            // the pair stays one the game could have written.
+            if value != current {
+                let exp = enchant.map_or(0, |(_, exp)| gamedata::enchant_start_exp(exp, value));
+                self.conn().execute(
+                    "UPDATE tb_equipment SET ENCHANT_LEVEL=?, EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![value, exp, self.user_id, dbid],
+                )?;
+                self.touch();
+            }
+            return Ok(());
+        }
         self.conn().execute(
             &format!("UPDATE tb_equipment SET {column}=? WHERE USER_DBID=? AND ITEM_DBID=?"),
             params![value, self.user_id, dbid],
         )?;
         self.touch();
         Ok(())
+    }
+
+    /// Raises each piece to its grade's highest enchant at the EXP that starts
+    /// it. Nothing is lowered; returns how many changed.
+    pub fn max_equipment(&mut self, dbids: &[i64]) -> Result<i64> {
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = 0;
+        for &dbid in dbids {
+            let (cid, current): (i64, i64) = transaction
+                .query_row(
+                    "SELECT ITEM_CID, ENCHANT_LEVEL FROM tb_equipment WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![self.user_id, dbid],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::invalid("that equipment piece is not present in this save"))?;
+            let Some((max, exp)) = gamedata::enchant_table(GameData::shared(), cid) else {
+                continue;
+            };
+            if current < max {
+                transaction.execute(
+                    "UPDATE tb_equipment SET ENCHANT_LEVEL=?, EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![max, gamedata::enchant_start_exp(exp, max), self.user_id, dbid],
+                )?;
+                changed += 1;
+            }
+        }
+        transaction.commit()?;
+        if changed > 0 {
+            self.touch();
+        }
+        Ok(changed)
     }
 
     /// Link a gem instance to a piece of equipment. `0` clears the link.
@@ -2363,6 +2495,24 @@ impl<'a> Game<'a> {
             .optional()?
             .ok_or_else(|| Error::invalid("that karma is not present in this save"))?;
         let limits = karma_limits(cid, exp, ascend, self.adventure_grade()?);
+        if field == "level" {
+            // Karma keeps only EXP; a level is written as the EXP that starts it.
+            let table = Growth::shared().karma_exp(cid);
+            let level = growth::level_for_exp(table, exp);
+            let max = limits.level.max(level);
+            if !(1..=max).contains(&value) {
+                return Err(Error::invalid(format!("level must be between 1 and {max}")));
+            }
+            if value != level {
+                let start = growth::start_exp(table, value).unwrap_or(0);
+                self.conn().execute(
+                    "UPDATE tb_karma SET EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![start, self.user_id, dbid],
+                )?;
+                self.touch();
+            }
+            return Ok(());
+        }
         let (column, max) = match field {
             "exp" => ("EXP", limits.exp),
             "ascend" => ("ASCEND", limits.ascend),
@@ -2399,6 +2549,37 @@ impl<'a> Game<'a> {
         )?;
         self.touch();
         Ok(())
+    }
+
+    /// Raises each karma to the level cap of its breakthrough (the EXP that
+    /// starts it). Nothing is lowered; returns how many changed.
+    pub fn max_karma(&mut self, dbids: &[i64]) -> Result<i64> {
+        let grade = self.adventure_grade()?;
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut changed = 0;
+        for &dbid in dbids {
+            let (cid, exp, ascend): (i64, i64, i64) = transaction
+                .query_row(
+                    "SELECT ITEM_CID, EXP, ASCEND FROM tb_karma WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![self.user_id, dbid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::invalid("that karma is not present in this save"))?;
+            let limits = karma_limits(cid, exp, ascend, grade);
+            if exp < limits.exp {
+                transaction.execute(
+                    "UPDATE tb_karma SET EXP=? WHERE USER_DBID=? AND ITEM_DBID=?",
+                    params![limits.exp, self.user_id, dbid],
+                )?;
+                changed += 1;
+            }
+        }
+        transaction.commit()?;
+        if changed > 0 {
+            self.touch();
+        }
+        Ok(changed)
     }
 
     pub fn equip_karma(&mut self, character_cid: i64, dbid: i64) -> Result<()> {

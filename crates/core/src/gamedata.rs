@@ -455,6 +455,24 @@ fn group_rolls(data: &GameData, group: i64, points: f64, ratio: f64) -> Vec<Roll
     choices
 }
 
+/// A piece's highest enchant level, from its grade, and the EXP that starts
+/// each level: EXP is a running total, so level N starts at `exp[N - 1]`
+/// (a Legendary piece at +15 holds 90,000).
+pub fn enchant_table(data: &GameData, cid: i64) -> Option<(i64, &[i64])> {
+    let piece = data.equipment.get(&cid.to_string())?;
+    let table = data.enchant.get(&piece.grade)?;
+    Some((table.max_enchant, &table.exp))
+}
+
+/// The EXP that starts an enchant level in a grade's table.
+pub fn enchant_start_exp(exp: &[i64], level: i64) -> i64 {
+    if level <= 0 {
+        0
+    } else {
+        exp.get(level as usize - 1).copied().unwrap_or(0)
+    }
+}
+
 pub fn roll_choices(data: &GameData, cid: i64, enchant: i64) -> Option<RollChoices> {
     let piece = data.equipment.get(&cid.to_string())?;
     let table = data.enchant.get(&piece.grade)?;

@@ -436,10 +436,7 @@ struct StackEntry {
 
 #[tauri::command]
 fn stack_add(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<()> {
-    let entries: Vec<(i64, i64)> = entries
-        .into_iter()
-        .map(|entry| (entry.cid, entry.count))
-        .collect();
+    let entries = entry_pairs(entries);
     game(&state, |game| game.add_stackables(&entries))
 }
 
@@ -639,6 +636,53 @@ fn karma_set(
 fn karma_equip(state: State<'_, AppState>, character_cid: i64, dbid: String) -> CommandResult<()> {
     let dbid = instance_id(&dbid, "karma id")?;
     game(&state, |game| game.equip_karma(character_cid, dbid))
+}
+
+#[tauri::command]
+fn karma_catalog(state: State<'_, AppState>) -> CommandResult<Vec<dsa_core::Item>> {
+    game(&state, |game| Ok(game.karma_catalog()))
+}
+
+#[tauri::command]
+fn equipment_catalog(state: State<'_, AppState>) -> CommandResult<Vec<dsa_core::Item>> {
+    game(&state, |game| Ok(game.equipment_catalog()))
+}
+
+fn entry_pairs(entries: Vec<StackEntry>) -> Vec<(i64, i64)> {
+    entries
+        .into_iter()
+        .map(|entry| (entry.cid, entry.count))
+        .collect()
+}
+
+fn instance_ids(dbids: &[String], what: &str) -> CommandResult<Vec<i64>> {
+    dbids.iter().map(|dbid| instance_id(dbid, what)).collect()
+}
+
+/// Creates new karma, `count` of each CID, in one edit.
+#[tauri::command]
+fn karma_create(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<i64> {
+    let entries = entry_pairs(entries);
+    game(&state, |game| game.create_karma(&entries))
+}
+
+/// Creates new equipment, `count` of each CID, in one edit.
+#[tauri::command]
+fn equipment_create(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<i64> {
+    let entries = entry_pairs(entries);
+    game(&state, |game| game.create_equipment(&entries))
+}
+
+#[tauri::command]
+fn karma_max(state: State<'_, AppState>, dbids: Vec<String>) -> CommandResult<i64> {
+    let dbids = instance_ids(&dbids, "karma id")?;
+    game(&state, |game| game.max_karma(&dbids))
+}
+
+#[tauri::command]
+fn equipment_max(state: State<'_, AppState>, dbids: Vec<String>) -> CommandResult<i64> {
+    let dbids = instance_ids(&dbids, "equipment id")?;
+    game(&state, |game| game.max_equipment(&dbids))
 }
 
 #[tauri::command]
@@ -866,6 +910,12 @@ pub fn run() {
             karma_get,
             karma_set,
             karma_equip,
+            karma_catalog,
+            karma_create,
+            karma_max,
+            equipment_catalog,
+            equipment_create,
+            equipment_max,
             costumes_get,
             costume_catalog,
             costume_unlock,

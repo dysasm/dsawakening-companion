@@ -1977,3 +1977,79 @@ fn a_new_broken_gem_link_blocks_the_write() {
 
     fs::remove_dir_all(path.parent().expect("parent")).expect("cleanup");
 }
+
+#[test]
+fn karma_and_equipment_are_created_levelled_and_maxed() {
+    let path = fixture_with_grade("create-and-max", 6);
+    let mut session = SaveSession::open(&path).expect("open");
+    let mut game = Game::new(&mut session, Catalog::shared());
+
+    // Karma: created as a chest would, set by level, raised to the cap.
+    let before = game.karma().expect("karma").len();
+    assert!(game.create_karma(&[(1_710_501, 0)]).is_err());
+    assert!(game.create_karma(&[(5001, 1)]).is_err(), "not a karma");
+    assert_eq!(
+        game.create_karma(&[(1_710_501, 2)]).expect("create karma"),
+        2
+    );
+    assert_eq!(game.karma().expect("karma").len(), before + 2);
+    game.set_karma(KARMA, "level", 3).expect("karma level");
+    assert_eq!((karma(&game).level, karma(&game).exp), (3, karma_start(3)));
+    assert_eq!(game.max_karma(&[KARMA]).expect("max karma"), 1);
+    let maxed = karma(&game);
+    assert_eq!(
+        (maxed.level, maxed.exp),
+        (maxed.limits.level, maxed.limits.exp)
+    );
+    assert_eq!(game.max_karma(&[KARMA]).expect("max again"), 0);
+
+    // Equipment: a new piece rolls its stats; enchant follows the grade's
+    // table and writes the EXP that starts the level.
+    let helmet = 1_370_121;
+    assert!(
+        game.equipment_catalog()
+            .iter()
+            .any(|item| item.cid == helmet)
+    );
+    assert!(
+        game.create_equipment(&[(5001, 1)]).is_err(),
+        "not creatable"
+    );
+    assert_eq!(
+        game.create_equipment(&[(helmet, 2)]).expect("create gear"),
+        2
+    );
+    let pieces: Vec<_> = game
+        .equipment()
+        .expect("equipment")
+        .into_iter()
+        .filter(|piece| piece.cid == helmet)
+        .collect();
+    assert_eq!(pieces.len(), 2);
+    assert!(
+        pieces
+            .iter()
+            .all(|piece| piece.enchant_level == 0 && piece.main_stat_cid != 0)
+    );
+    let dbid: i64 = pieces[0].dbid.parse().expect("dbid");
+    let piece = |game: &Game<'_>| {
+        game.equipment()
+            .expect("equipment")
+            .into_iter()
+            .find(|piece| piece.dbid == dbid.to_string())
+            .expect("piece")
+    };
+    let (max, exp) =
+        dsa_core::gamedata::enchant_table(dsa_core::gamedata::GameData::shared(), helmet)
+            .expect("enchant table");
+    game.set_equipment(dbid, "enchantLevel", 4)
+        .expect("enchant");
+    assert_eq!((piece(&game).enchant_level, piece(&game).exp), (4, exp[3]));
+    assert!(game.set_equipment(dbid, "enchantLevel", max + 1).is_err());
+    assert_eq!(game.max_equipment(&[dbid]).expect("max gear"), 1);
+    assert_eq!(
+        (piece(&game).enchant_level, piece(&game).exp),
+        (max, dsa_core::gamedata::enchant_start_exp(exp, max))
+    );
+    assert_eq!(game.max_equipment(&[dbid]).expect("max again"), 0);
+}

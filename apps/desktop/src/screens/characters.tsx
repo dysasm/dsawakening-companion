@@ -791,28 +791,9 @@ function SkillDetail({
           </div>
           <h3 className="font-heading text-lg font-semibold">{name}</h3>
         </div>
-        {skill.lines.length > 0 ? (
-          <div className="w-full space-y-1.5 text-left text-sm">
-            {skill.lines.map((line) => (
-              <RichText
-                key={line.kind}
-                text={gameText(line.text, language)}
-                className={cn(
-                  'block leading-relaxed',
-                  // Damage and the inflicted status sit on the game's tinted rows.
-                  line.kind === '2' || line.kind === '3'
-                    ? 'rounded-md bg-muted/60 px-2.5 py-1'
-                    : 'text-muted-foreground',
-                  line.kind === '4' && 'pt-1',
-                )}
-              />
-            ))}
-          </div>
-        ) : (
-          description && <p className="text-sm text-muted-foreground">{description}</p>
-        )}
-        {skill.next && <SkillCostView cost={skill.next} language={language} />}
-        <div className="mt-1 w-full border-t pt-4">
+        {/* The level controls sit under the name, above anything whose height
+            changes with the level, so repeated clicks land on the same button. */}
+        <div className="w-full border-y py-3">
           {!skill.editable ? (
             <p className="text-xs text-muted-foreground">
               The game keeps no save row for this slot. It is always at level {skill.level}.
@@ -848,6 +829,27 @@ function SkillDetail({
             </Button>
           )}
         </div>
+        {skill.lines.length > 0 ? (
+          <div className="w-full space-y-1.5 text-left text-sm">
+            {skill.lines.map((line) => (
+              <RichText
+                key={line.kind}
+                text={gameText(line.text, language)}
+                className={cn(
+                  'block leading-relaxed',
+                  // Damage and the inflicted status sit on the game's tinted rows.
+                  line.kind === '2' || line.kind === '3'
+                    ? 'rounded-md bg-muted/60 px-2.5 py-1'
+                    : 'text-muted-foreground',
+                  line.kind === '4' && 'pt-1',
+                )}
+              />
+            ))}
+          </div>
+        ) : (
+          description && <p className="text-sm text-muted-foreground">{description}</p>
+        )}
+        {skill.next && <SkillCostView cost={skill.next} language={language} />}
       </div>
     </aside>
   );

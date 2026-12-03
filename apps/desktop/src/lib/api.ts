@@ -189,6 +189,34 @@ export async function setStack(kind: string, id: string, count: number): Promise
   await invoke('stack_set', { kind, id, count });
 }
 
+export async function karmaCatalog(): Promise<import('./types.ts').Item[]> {
+  return invoke('karma_catalog');
+}
+
+export async function equipmentCatalog(): Promise<import('./types.ts').Item[]> {
+  return invoke('equipment_catalog');
+}
+
+/** Creates new karma, `count` of each CID, in one edit; returns how many. */
+export async function createKarma(entries: { cid: number; count: number }[]): Promise<number> {
+  return invoke('karma_create', { entries });
+}
+
+/** Creates new equipment with the game's own stat rolls, in one edit; returns how many. */
+export async function createEquipment(entries: { cid: number; count: number }[]): Promise<number> {
+  return invoke('equipment_create', { entries });
+}
+
+/** Raises karma to their level cap; returns how many changed. */
+export async function maxKarma(dbids: string[]): Promise<number> {
+  return invoke('karma_max', { dbids });
+}
+
+/** Raises equipment to its grade's highest enchant; returns how many changed. */
+export async function maxEquipment(dbids: string[]): Promise<number> {
+  return invoke('equipment_max', { dbids });
+}
+
 /** Sets several existing stacks in one edit. Ids stay strings: cooked-dish ids exceed 2^53. */
 export async function setStacks(entries: { kind: string; id: string; count: number }[]): Promise<void> {
   await invoke('stacks_set', { entries });

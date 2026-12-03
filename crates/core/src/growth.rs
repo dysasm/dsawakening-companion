@@ -256,6 +256,28 @@ impl Growth {
     }
 
     /// What reaching a corps level hands out.
+    /// Every equipment item the game can create, by CID.
+    pub fn equipment_cids(&self) -> Vec<i64> {
+        let mut cids: Vec<i64> = self
+            .equipment
+            .keys()
+            .filter_map(|key| key.parse().ok())
+            .collect();
+        cids.sort_unstable();
+        cids
+    }
+
+    /// Every karma the game data gives a rarity, by CID.
+    pub fn karma_cids(&self) -> Vec<i64> {
+        let mut cids: Vec<i64> = self
+            .karma_rarity
+            .keys()
+            .filter_map(|key| key.parse().ok())
+            .collect();
+        cids.sort_unstable();
+        cids
+    }
+
     /// The stat groups an equipment item rolls from, when the game creates it.
     pub fn equipment(&self, item: i64) -> Option<&EquipmentStats> {
         self.equipment.get(&item.to_string())

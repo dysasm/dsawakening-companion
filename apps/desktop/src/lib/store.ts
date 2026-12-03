@@ -193,6 +193,10 @@ export interface AppActions {
   equipGear(characterCid: number, part: string, dbid: string): Promise<void>;
   setGem(dbid: string, field: string, value: number): Promise<void>;
   setKarma(dbid: string, field: string, value: number): Promise<void>;
+  createKarma(entries: { cid: number; count: number }[]): Promise<void>;
+  createEquipment(entries: { cid: number; count: number }[]): Promise<void>;
+  maxKarma(dbids: string[]): Promise<void>;
+  maxEquipment(dbids: string[]): Promise<void>;
   equipKarma(characterCid: number, dbid: string): Promise<void>;
   unlockCostume(cid: number): Promise<void>;
   equipCostume(dbid: string, characterCid: number): Promise<void>;
@@ -635,7 +639,7 @@ export const useApp = create<Store>((set, get) => {
             await Promise.all([get().loadCharacters(), get().loadTeams()]);
             break;
           case 'equipment':
-            await get().loadEquipment();
+            await Promise.all([get().loadEquipment(), get().ensureCharacters()]);
             break;
           case 'gems':
             await get().loadGems();
@@ -1114,6 +1118,57 @@ export const useApp = create<Store>((set, get) => {
           await get().loadKarma();
         },
       );
+    },
+
+    async createKarma(entries) {
+      if (entries.length === 0) return;
+      const made = await attempt(
+        'Creating karma',
+        () => api.createKarma(entries),
+        async () => {
+          await get().loadKarma();
+        },
+      );
+      if (made) toast.success(`${made} karma added.`);
+    },
+
+    async createEquipment(entries) {
+      if (entries.length === 0) return;
+      const made = await attempt(
+        'Creating equipment',
+        () => api.createEquipment(entries),
+        async () => {
+          await get().loadEquipment();
+        },
+      );
+      if (made)
+        toast.success(`${made} piece${made === 1 ? '' : 's'} of equipment added, with the game's own stat rolls.`);
+    },
+
+    async maxKarma(dbids) {
+      const changed = await attempt(
+        dbids.length === 1 ? 'Maxing out karma' : `Maxing out ${dbids.length} karma`,
+        () => api.maxKarma(dbids),
+        async () => {
+          await Promise.all([get().loadKarma(), refreshHeroes()]);
+        },
+      );
+      if (changed === null) return;
+      if (changed === 0) toast.info('Already at the level cap of the current breakthrough.');
+      else toast.success(`Raised ${changed} karma to the level cap.`);
+    },
+
+    async maxEquipment(dbids) {
+      const changed = await attempt(
+        dbids.length === 1 ? 'Maxing out equipment' : `Maxing out ${dbids.length} pieces`,
+        () => api.maxEquipment(dbids),
+        async () => {
+          await Promise.all([get().loadEquipment(), refreshHeroes()]);
+        },
+      );
+      if (changed === null) return;
+      if (changed === 0) toast.info('Already at the highest enchant.');
+      else toast.success(`Raised ${changed} piece${changed === 1 ? '' : 's'} to the highest enchant.`);
     },
 
     async equipKarma(characterCid, dbid) {
