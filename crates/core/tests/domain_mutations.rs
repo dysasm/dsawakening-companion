@@ -508,7 +508,8 @@ fn every_mutation_survives_a_write() {
                 .find(|costume| costume.cid == missing)
                 .expect("costume");
             let costume_id: i64 = costume.dbid.parse().expect("costume dbid");
-            game.equip_costume(costume_id, character_a)
+            let wearer = costume.hero.unwrap_or(character_a);
+            game.equip_costume(costume_id, wearer)
                 .expect("wear costume");
             let costume = game
                 .costumes()
@@ -516,7 +517,7 @@ fn every_mutation_survives_a_write() {
                 .into_iter()
                 .find(|costume| costume.dbid == costume_id.to_string())
                 .expect("costume");
-            assert_eq!(costume.equip_character_cid, character_a);
+            assert_eq!(costume.equip_character_cid, wearer);
             game.equip_costume(costume_id, 0).expect("remove costume");
             let costume = game
                 .costumes()

@@ -1,4 +1,5 @@
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
+import type * as React from 'react';
 import type { ReactNode } from 'react';
 import {
   AlertDialog,
@@ -12,9 +13,11 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+
+type ButtonProps = React.ComponentProps<typeof Button>;
 
 export function ConfirmButton({
   title,
@@ -32,8 +35,8 @@ export function ConfirmButton({
   confirmLabel: string;
   onConfirm: () => void;
   children: ReactNode;
-  variant?: 'default' | 'destructive' | 'outline' | 'secondary' | 'ghost' | 'link';
-  size?: 'default' | 'sm' | 'lg' | 'icon' | 'icon-sm';
+  variant?: ButtonProps['variant'];
+  size?: ButtonProps['size'];
   disabled?: boolean;
   className?: string;
 }) {
@@ -80,7 +83,7 @@ export function EmptyPanel({
         <EmptyTitle>{title}</EmptyTitle>
         {description && <EmptyDescription>{description}</EmptyDescription>}
       </EmptyHeader>
-      {action}
+      {action && <EmptyContent>{action}</EmptyContent>}
     </Empty>
   );
 }
@@ -90,11 +93,13 @@ export function Pager({
   pages,
   total,
   onPage,
+  disabled,
 }: {
   page: number;
   pages: number;
   total: number;
   onPage: (page: number) => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
@@ -102,11 +107,16 @@ export function Pager({
         {total.toLocaleString()} rows · page {page + 1} of {Math.max(1, pages)}
       </span>
       <div className="flex gap-1">
-        <Button variant="outline" size="icon-sm" disabled={page <= 0} onClick={() => onPage(page - 1)}>
+        <Button variant="outline" size="icon-sm" disabled={disabled || page <= 0} onClick={() => onPage(page - 1)}>
           <ChevronLeftIcon />
           <span className="sr-only">Previous page</span>
         </Button>
-        <Button variant="outline" size="icon-sm" disabled={page >= pages - 1} onClick={() => onPage(page + 1)}>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          disabled={disabled || page >= pages - 1}
+          onClick={() => onPage(page + 1)}
+        >
           <ChevronRightIcon />
           <span className="sr-only">Next page</span>
         </Button>
@@ -115,13 +125,12 @@ export function Pager({
   );
 }
 
-const LOADING_PLACEHOLDERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
-
 export function LoadingRows({ rows = 6 }: { rows?: number }) {
   return (
     <div className="space-y-2">
-      {LOADING_PLACEHOLDERS.slice(0, rows).map((placeholder) => (
-        <Skeleton key={placeholder} className="h-11 w-full rounded-lg" />
+      {Array.from({ length: Math.max(1, rows) }, (_, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton placeholders
+        <Skeleton key={index} className="h-11 w-full rounded-lg" />
       ))}
     </div>
   );

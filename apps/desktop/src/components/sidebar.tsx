@@ -1,6 +1,13 @@
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { APP_GROUP, NAV_GROUPS, NAV_ITEMS, type NavItem } from '@/lib/nav';
 import { useApp } from '@/lib/store';
 import { cn } from '@/lib/utils';
+
+const GROUPED_NAV = NAV_GROUPS.map((group) => ({
+  group,
+  items: NAV_ITEMS.filter((item) => item.group === group),
+}));
+const APP_NAV = NAV_ITEMS.filter((item) => item.group === APP_GROUP);
 
 // The screens, grouped the way the game's own menus split them, each with
 // how many rows of its kind the save holds and a dot while it has unsaved
@@ -9,17 +16,17 @@ export function Sidebar() {
   return (
     <nav aria-label="Screens" className="flex w-56 shrink-0 flex-col border-r bg-sidebar">
       <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3">
-        {NAV_GROUPS.map((group) => (
-          <div key={group} className="flex flex-col gap-0.5">
-            <div className="px-2.5 pt-3.5 pb-1 text-xs font-medium text-muted-foreground first:pt-1.5">{group}</div>
-            {NAV_ITEMS.filter((item) => item.group === group).map((item) => (
+        {GROUPED_NAV.map(({ group, items }) => (
+          <div key={group} className="flex flex-col gap-0.5 pt-3.5 first:pt-1.5">
+            <div className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">{group}</div>
+            {items.map((item) => (
               <NavButton key={item.id} item={item} />
             ))}
           </div>
         ))}
       </div>
       <div className="flex flex-col gap-0.5 border-t px-3 py-2">
-        {NAV_ITEMS.filter((item) => item.group === APP_GROUP).map((item) => (
+        {APP_NAV.map((item) => (
           <NavButton key={item.id} item={item} />
         ))}
       </div>
@@ -30,10 +37,10 @@ export function Sidebar() {
 function NavButton({ item }: { item: NavItem }) {
   const active = useApp((state) => state.section === item.id);
   const setSection = useApp((state) => state.setSection);
-  const counts = useApp((state) => state.overview?.counts);
+  // Subscribe only to this item's primitive count so edits elsewhere don't re-render every row.
+  const count = useApp((state) => (item.count && state.overview ? item.count(state.overview.counts) : 0));
   const changes = useApp((state) => state.changes[item.id] ?? 0);
   const Icon = item.icon;
-  const count = counts && item.count ? item.count(counts) : 0;
 
   return (
     <button
@@ -52,12 +59,16 @@ function NavButton({ item }: { item: NavItem }) {
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">{count.toLocaleString()}</span>
       )}
       {changes > 0 && (
-        <span
-          title={`${changes} unsaved ${changes === 1 ? 'change' : 'changes'}`}
-          className={cn('size-1.5 shrink-0 rounded-full bg-brand', count === 0 && 'ml-auto')}
-        >
-          <span className="sr-only">, unsaved changes</span>
-        </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className={cn('size-1.5 shrink-0 rounded-full bg-brand', count === 0 && 'ml-auto')}>
+              <span className="sr-only">, unsaved changes</span>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="right">
+            {changes} unsaved {changes === 1 ? 'change' : 'changes'}
+          </TooltipContent>
+        </Tooltip>
       )}
     </button>
   );

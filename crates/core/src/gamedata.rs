@@ -299,6 +299,8 @@ pub struct GameData {
     pub grade_stars: HashMap<String, i64>,
     pub star_icon: IconRef,
     pub ui: HashMap<String, Text>,
+    #[serde(skip)]
+    roll_groups: HashMap<i64, Vec<i64>>,
 }
 
 impl GameData {
@@ -310,6 +312,16 @@ impl GameData {
             for (key, info) in &mut data.traits {
                 info.key = key.clone();
             }
+            let mut roll_groups: HashMap<i64, Vec<i64>> = HashMap::new();
+            for key in data.stat_rolls.keys() {
+                if let Ok(cid) = key.parse::<i64>() {
+                    roll_groups.entry(cid / 100).or_default().push(cid);
+                }
+            }
+            for cids in roll_groups.values_mut() {
+                cids.sort_unstable();
+            }
+            data.roll_groups = roll_groups;
             data
         })
     }
@@ -444,15 +456,12 @@ pub struct RollChoices {
 /// 50122, main group 5100 holds 5100 to 5109; a superior main group such as
 /// 2311 holds only itself).
 fn group_rolls(data: &GameData, group: i64, points: f64, ratio: f64) -> Vec<RollChoice> {
-    let mut choices: Vec<RollChoice> = data
-        .stat_rolls
-        .keys()
-        .filter_map(|key| key.parse::<i64>().ok())
-        .filter(|cid| cid / 100 == group / 100)
-        .filter_map(|cid| roll(data, cid, points, ratio).map(|stat| RollChoice { cid, stat }))
-        .collect();
-    choices.sort_by_key(|choice| choice.cid);
-    choices
+    let Some(cids) = data.roll_groups.get(&(group / 100)) else {
+        return Vec::new();
+    };
+    cids.iter()
+        .filter_map(|&cid| roll(data, cid, points, ratio).map(|stat| RollChoice { cid, stat }))
+        .collect()
 }
 
 /// A piece's highest enchant level, from its grade, and the EXP that starts
@@ -469,7 +478,10 @@ pub fn enchant_start_exp(exp: &[i64], level: i64) -> i64 {
     if level <= 0 {
         0
     } else {
-        exp.get(level as usize - 1).copied().unwrap_or(0)
+        exp.get(level as usize - 1)
+            .or_else(|| exp.last())
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -634,14 +646,21 @@ pub fn karma_stats(data: &GameData, cid: i64, level: i64, ascend: i64) -> Option
         data,
         karma.points * ratio,
         karma.ratios,
-        karma.ascend.get(ascend.max(0) as usize),
+        karma
+            .ascend
+            .get(ascend.max(0) as usize)
+            .or_else(|| karma.ascend.last()),
     ))
 }
 
 /// The karma's trait effect at its transcendence.
 pub fn karma_trait(data: &GameData, cid: i64, transcend: i64) -> Option<&TraitEffect> {
     let karma = data.karma.get(&cid.to_string())?;
-    karma.trait_effects.get(transcend.max(0) as usize)?.as_ref()
+    karma
+        .trait_effects
+        .get(transcend.max(0) as usize)
+        .or_else(|| karma.trait_effects.last())?
+        .as_ref()
 }
 
 /// The hero's own Attack, Defence and Max HP from level and breakthrough.
@@ -653,7 +672,9 @@ pub fn hero_core(data: &GameData, cid: i64, level: i64, ascend: i64) -> Option<C
         data,
         hero.points * ratio,
         hero.ratios,
-        hero.ascend.get(ascend.max(0) as usize),
+        hero.ascend
+            .get(ascend.max(0) as usize)
+            .or_else(|| hero.ascend.last()),
     ))
 }
 
@@ -814,6 +835,7 @@ pub fn skill_lines(data: &GameData, hero: i64, type_value: i64, level: i64) -> V
     let damage = tree
         .levels
         .get((level.max(1) - 1) as usize)
+        .or_else(|| tree.levels.last())
         .and_then(|level| level.damage);
     let mut lines: Vec<(String, Text)> = tree
         .lines

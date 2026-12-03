@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 
 export function PageHeader({
@@ -43,18 +44,16 @@ export function Panel({
   contentClassName?: string;
 }) {
   return (
-    <section className={cn('overflow-hidden rounded-xl border bg-card/40', className)}>
-      {(title || actions) && (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5">
-          <div className="min-w-0">
-            {title && <h2 className="font-semibold">{title}</h2>}
-            {description && <p className="text-sm text-muted-foreground">{description}</p>}
-          </div>
-          {actions}
-        </header>
+    <Card className={cn('gap-0 border bg-card/40 py-0 ring-0', className)}>
+      {(title || description || actions) && (
+        <CardHeader className="border-b px-5 py-3.5 [.border-b]:pb-3.5">
+          {title && <CardTitle className="font-semibold">{title}</CardTitle>}
+          {description && <CardDescription>{description}</CardDescription>}
+          {actions && <CardAction>{actions}</CardAction>}
+        </CardHeader>
       )}
-      <div className={cn('p-5', contentClassName)}>{children}</div>
-    </section>
+      <CardContent className={cn('p-5', contentClassName)}>{children}</CardContent>
+    </Card>
   );
 }
 

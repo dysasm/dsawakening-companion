@@ -1,15 +1,18 @@
 import { Lock, Shirt, Sparkles, UserCheck } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import { CollectionTile, useTileSelection } from '@/components/collection';
 import { ConfirmButton, EmptyPanel } from '@/components/common';
 import { SearchField } from '@/components/fields';
 import { gradeCard } from '@/components/grade-art';
 import { ItemIcon } from '@/components/item-icon';
 import { PageHeader, Toolbar } from '@/components/page';
-import { NativeSelect } from '@/components/select';
 import { StatTile } from '@/components/summary';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { formatNumber, itemName, useApp } from '@/lib/store';
 import type { Character, Costume, Item } from '@/lib/types';
 
@@ -26,27 +29,43 @@ export function CostumesScreen() {
   const costumes = useApp((state) => state.costumes);
   const catalog = useApp((state) => state.costumeCatalog);
   const characters = useApp((state) => state.characters);
-  const save = useApp((state) => state.save);
+  const hasSave = useApp((state) => state.save !== null);
   const language = useApp((state) => state.settings.language);
   const showUnknown = useApp((state) => state.settings.showUnknown);
-  const pending = useApp((state) => state.pending);
+  const busy = useApp((state) => state.pending !== null);
   const unlockCostumes = useApp((state) => state.unlockCostumes);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
 
-  // Every catalog costume, then any owned costume the catalog does not list.
+  const characterByCid = useMemo(() => new Map(characters.map((c) => [c.cid, c])), [characters]);
+
+  // Every catalog costume, then any owned costume (preserving duplicate rows with unique dbid keys).
   const entries = useMemo<Entry[]>(() => {
-    const byCid = new Map(costumes.map((costume) => [costume.cid, costume]));
-    const listed = catalog.map((entry) => ({
-      key: String(entry.item.cid),
-      item: byCid.get(entry.item.cid)?.item ?? entry.item,
-      owned: byCid.get(entry.item.cid) ?? null,
-    }));
-    const known = new Set(catalog.map((entry) => entry.item.cid));
-    const extra = costumes
-      .filter((costume) => !known.has(costume.cid))
-      .map((costume) => ({ key: String(costume.cid), item: costume.item, owned: costume }));
-    return [...listed, ...extra];
+    const byCid = new Map<number, Costume[]>();
+    for (const costume of costumes) {
+      const list = byCid.get(costume.cid);
+      if (list) list.push(costume);
+      else byCid.set(costume.cid, [costume]);
+    }
+    const out: Entry[] = [];
+    const known = new Set<number>();
+    for (const entry of catalog) {
+      known.add(entry.item.cid);
+      const ownedList = byCid.get(entry.item.cid);
+      if (!ownedList || ownedList.length === 0) {
+        out.push({ key: `cid:${entry.item.cid}`, item: entry.item, owned: null });
+      } else {
+        for (const owned of ownedList) {
+          out.push({ key: `dbid:${owned.dbid}`, item: owned.item, owned });
+        }
+      }
+    }
+    for (const costume of costumes) {
+      if (!known.has(costume.cid)) {
+        out.push({ key: `dbid:${costume.dbid}`, item: costume.item, owned: costume });
+      }
+    }
+    return out;
   }, [catalog, costumes]);
 
   const rows = useMemo(() => {
@@ -61,20 +80,32 @@ export function CostumesScreen() {
           entry.item.nameEn.toLowerCase().includes(needle) ||
           entry.item.nameFr.toLowerCase().includes(needle) ||
           entry.item.cid.toString().includes(needle) ||
-          (entry.owned?.heroItem?.nameEn.toLowerCase().includes(needle) ?? false)
+          (entry.owned?.heroItem?.nameEn.toLowerCase().includes(needle) ?? false) ||
+          (entry.owned?.heroItem?.nameFr.toLowerCase().includes(needle) ?? false)
         );
       })
       .sort(
         (left, right) =>
-          Number(!left.owned) - Number(!right.owned) || left.item.nameEn.localeCompare(right.item.nameEn),
+          Number(!left.owned) - Number(!right.owned) ||
+          itemName(left.item, language).localeCompare(itemName(right.item, language)),
       );
-  }, [entries, filter, query, showUnknown]);
+  }, [entries, filter, language, query, showUnknown]);
 
-  const selection = useTileSelection(rows, entries, (entry) => entry.key);
-  const missing = entries.filter((entry) => !entry.owned);
-  const busy = pending !== null;
+  const keyOf = useCallback((entry: Entry) => entry.key, []);
+  const selection = useTileSelection(rows, entries, keyOf);
 
-  if (!save) return null;
+  const { missing, wornCount, newCount } = useMemo(() => {
+    const missingList = entries.filter((entry) => !entry.owned);
+    let worn = 0;
+    let fresh = 0;
+    for (const costume of costumes) {
+      if (costume.equipCharacterCid !== 0) worn += 1;
+      if (costume.isNew) fresh += 1;
+    }
+    return { missing: missingList, wornCount: worn, newCount: fresh };
+  }, [costumes, entries]);
+
+  if (!hasSave) return null;
 
   return (
     <div className="space-y-6">
@@ -84,7 +115,7 @@ export function CostumesScreen() {
         actions={
           <ConfirmButton
             title="Unlock every missing costume?"
-            description={`Adds the ${missing.length} costumes this save does not own. None is worn until you choose a hero for it.`}
+            description={`Adds the ${missing.length} ${missing.length === 1 ? 'costume' : 'costumes'} this save does not own. None is worn until you choose a hero for it.`}
             confirmLabel="Unlock all"
             variant="outline"
             disabled={busy || missing.length === 0}
@@ -104,40 +135,24 @@ export function CostumesScreen() {
           detail={`of ${formatNumber(entries.length)} costumes`}
         />
         <StatTile icon={<Lock />} label="Missing" value={formatNumber(missing.length)} detail="Can be unlocked here" />
-        <StatTile
-          icon={<UserCheck />}
-          label="Worn"
-          value={formatNumber(costumes.filter((costume) => costume.equipCharacterCid !== 0).length)}
-          detail="On a hero"
-        />
-        <StatTile
-          icon={<Sparkles />}
-          label="New"
-          value={formatNumber(costumes.filter((costume) => costume.isNew).length)}
-          detail="Not looked at in game yet"
-        />
+        <StatTile icon={<UserCheck />} label="Worn" value={formatNumber(wornCount)} detail="On a hero" />
+        <StatTile icon={<Sparkles />} label="New" value={formatNumber(newCount)} detail="Not looked at in game yet" />
       </div>
 
       <Toolbar>
         <SearchField value={query} onChange={setQuery} placeholder="Search by name, hero or CID" />
-        <div className="flex gap-1 rounded-lg bg-muted/60 p-0.5">
-          {(
-            [
-              ['all', 'All'],
-              ['owned', 'Owned'],
-              ['missing', 'Missing'],
-            ] as const
-          ).map(([value, label]) => (
-            <Button
-              key={value}
-              size="xs"
-              variant={filter === value ? 'secondary' : 'ghost'}
-              onClick={() => setFilter(value)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
+        <ToggleGroup
+          type="single"
+          size="sm"
+          variant="outline"
+          value={filter}
+          onValueChange={(value) => value && setFilter(value as Filter)}
+          aria-label="Filter costumes"
+        >
+          <ToggleGroupItem value="all">All</ToggleGroupItem>
+          <ToggleGroupItem value="owned">Owned</ToggleGroupItem>
+          <ToggleGroupItem value="missing">Missing</ToggleGroupItem>
+        </ToggleGroup>
         <Button size="xs" variant="ghost" disabled={rows.length === 0} onClick={selection.selectAll}>
           Select all shown
         </Button>
@@ -146,22 +161,35 @@ export function CostumesScreen() {
       {rows.length === 0 ? (
         <EmptyPanel
           icon={<Shirt />}
-          title={filter === 'missing' && missing.length === 0 ? 'Every costume is owned' : 'No costume matches'}
-          description="Try a different search term or switch the filter."
+          title={
+            entries.length === 0
+              ? 'No costumes loaded'
+              : filter === 'missing' && missing.length === 0
+                ? 'Every costume is owned'
+                : 'No costume matches'
+          }
+          description={
+            entries.length === 0
+              ? 'The costume catalog has not loaded yet.'
+              : 'Try a different search term or switch the filter.'
+          }
         />
       ) : (
         <div className="grid h-[calc(100svh-15rem)] min-h-[480px] grid-cols-[minmax(0,1fr)_320px] overflow-hidden rounded-xl border bg-card/40">
-          <div className="scroll-thin min-h-0 overflow-y-auto p-4">
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2.5 select-none">
+          <ScrollArea className="min-h-0">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2.5 p-4 select-none">
               {rows.map((entry) => {
-                const wearer = characters.find((character) => character.cid === entry.owned?.equipCharacterCid);
+                const wearer = entry.owned?.equipCharacterCid
+                  ? characterByCid.get(entry.owned.equipCharacterCid)
+                  : undefined;
+                const isWorn = entry.owned !== null && entry.owned.equipCharacterCid !== 0;
                 return (
                   <CollectionTile
                     key={entry.key}
                     item={entry.item}
                     active={selection.isActive(entry)}
                     stars={0}
-                    label={entry.owned ? (wearer ? 'Worn' : 'Owned') : 'Locked'}
+                    label={entry.owned ? (isWorn ? 'Worn' : 'Owned') : 'Locked'}
                     dim={!entry.owned}
                     muted={!entry.owned}
                     title={itemName(entry.item, language)}
@@ -171,7 +199,7 @@ export function CostumesScreen() {
                 );
               })}
             </div>
-          </div>
+          </ScrollArea>
           {selection.multi.length > 0 ? (
             <BulkUnlockPanel
               entries={selection.multi}
@@ -216,7 +244,7 @@ export function BulkUnlockPanel({
 }) {
   const missing = entries.filter((entry) => !entry.owned);
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 [scrollbar-gutter:stable] *:shrink-0">
+    <aside className="scroll-thin flex min-h-0 min-w-0 flex-col gap-5 overflow-y-auto border-l p-5 [scrollbar-gutter:stable] *:shrink-0">
       <div className="flex items-baseline justify-between">
         <h2 className="text-lg font-semibold tracking-tight">
           {entries.length} {noun[1]} selected
@@ -247,6 +275,12 @@ export function BulkUnlockPanel({
   );
 }
 
+function slotLabel(slot: string): string {
+  if (slot === 'CLOTH') return 'Outfit';
+  if (slot === 'WEAPON') return 'Weapon';
+  return slot;
+}
+
 function CostumeDetail({
   entry,
   characters,
@@ -260,13 +294,19 @@ function CostumeDetail({
 }) {
   const equipCostume = useApp((state) => state.equipCostume);
   const unlockCostumes = useApp((state) => state.unlockCostumes);
+  const selectId = useId();
   const costume = entry.owned;
   const name = itemName(entry.item, language);
-  // A costume belongs to one hero; offer that hero when the game data names it.
-  // The current wearer stays listed even when it is another hero, so the list shows the save as it is.
+  // A costume belongs to one hero; offer that hero when joined (keeping current wearer visible even if unexpected).
   const wearers = characters.filter(
-    (character) => !costume?.hero || character.cid === costume.hero || character.cid === costume.equipCharacterCid,
+    (character) =>
+      character.cid === costume?.equipCharacterCid ||
+      (character.joined && (!costume?.hero || character.cid === costume.hero)),
   );
+  const missingWearer =
+    costume !== null &&
+    costume.equipCharacterCid !== 0 &&
+    !wearers.some((character) => character.cid === costume.equipCharacterCid);
   const misworn =
     costume !== null &&
     costume.hero !== null &&
@@ -274,7 +314,7 @@ function CostumeDetail({
     costume.equipCharacterCid !== costume.hero;
 
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 [scrollbar-gutter:stable] *:shrink-0">
+    <aside className="scroll-thin flex min-h-0 min-w-0 flex-col gap-5 overflow-y-auto border-l p-5 [scrollbar-gutter:stable] *:shrink-0">
       <div
         className="relative flex aspect-[460/200] items-center overflow-hidden rounded-lg bg-cover bg-center p-3"
         style={{ backgroundImage: `url(${gradeCard(entry.item.grade)})` }}
@@ -285,7 +325,7 @@ function CostumeDetail({
           </h2>
           {costume?.slot && (
             <span className="text-xs text-white/75">
-              {costume.slot === 'CLOTH' ? 'Outfit' : 'Weapon'}
+              {slotLabel(costume.slot)}
               {costume.heroItem ? ` · ${itemName(costume.heroItem, language)}` : ''}
             </span>
           )}
@@ -299,24 +339,35 @@ function CostumeDetail({
 
       {costume ? (
         <div className="space-y-3">
-          <div className="space-y-1">
-            <span className="block text-xs text-muted-foreground">Worn by</span>
-            <NativeSelect
-              value={costume.equipCharacterCid}
+          <div className="space-y-1.5">
+            <Label htmlFor={selectId} className="text-xs font-normal text-muted-foreground">
+              Worn by
+            </Label>
+            <Select
+              value={String(costume.equipCharacterCid)}
               disabled={busy}
-              aria-label="Costume wearer"
-              onChange={(event) => void equipCostume(costume.dbid, Number(event.target.value))}
+              onValueChange={(value) => void equipCostume(costume.dbid, Number(value))}
             >
-              <option value={0}>Not worn</option>
-              {wearers.map((character) => (
-                <option key={character.cid} value={character.cid}>
-                  {itemName(character.item, language)}
-                </option>
-              ))}
-            </NativeSelect>
+              <SelectTrigger id={selectId} size="sm" className="w-full" aria-label="Costume wearer">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="0">Not worn</SelectItem>
+                {missingWearer && (
+                  <SelectItem value={String(costume.equipCharacterCid)}>
+                    Unknown hero ({costume.equipCharacterCid})
+                  </SelectItem>
+                )}
+                {wearers.map((character) => (
+                  <SelectItem key={character.cid} value={String(character.cid)}>
+                    {itemName(character.item, language)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           {misworn && (
-            <p className="text-xs text-amber-500">
+            <p className="text-xs text-amber-600 dark:text-amber-400">
               This save has it on a hero it was not made for
               {costume.heroItem ? `; it belongs to ${itemName(costume.heroItem, language)}` : ''}.
             </p>

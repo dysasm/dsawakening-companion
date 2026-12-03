@@ -3,15 +3,16 @@
  * committing zero on blur would silently wipe a saved value.
  */
 export function parseNumberDraft(draft: string): number | null {
-  const trimmed = draft.replaceAll(',', '').trim();
-  if (trimmed === '') return null;
+  const trimmed = draft.replace(/[,\s\u00a0\u202f]/g, '');
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return null;
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (!Number.isFinite(parsed)) return null;
+  return Object.is(parsed, -0) ? 0 : parsed;
 }
 
 /** The 64-bit-id equivalent of {@link parseNumberDraft}. */
 export function parseBigNumberDraft(draft: string): bigint | null {
-  const trimmed = draft.replaceAll(',', '').trim();
+  const trimmed = draft.replace(/[,\s\u00a0\u202f]/g, '');
   if (!/^\d+$/.test(trimmed)) return null;
   return BigInt(trimmed);
 }
@@ -25,9 +26,10 @@ export function parseBigNumberDraft(draft: string): bigint | null {
 export function clampNumberDraft(parsed: number, current: number, min: number, max?: number): number | null {
   if (!Number.isFinite(parsed)) return null;
   let next = Math.trunc(parsed);
+  if (Object.is(next, -0)) next = 0;
   if (next < min) next = min;
-  const ceiling = max === undefined ? undefined : Math.max(max, current);
-  if (ceiling !== undefined && next > ceiling) next = ceiling;
+  const ceiling = max === undefined ? Number.MAX_SAFE_INTEGER : Math.max(max, current);
+  if (next > ceiling) next = ceiling;
   return next === current ? null : next;
 }
 

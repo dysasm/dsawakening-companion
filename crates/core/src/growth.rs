@@ -278,6 +278,10 @@ impl Growth {
         cids
     }
 
+    pub fn has_karma(&self, cid: i64) -> bool {
+        self.karma_rarity.contains_key(&cid.to_string())
+    }
+
     /// The stat groups an equipment item rolls from, when the game creates it.
     pub fn equipment(&self, item: i64) -> Option<&EquipmentStats> {
         self.equipment.get(&item.to_string())
@@ -291,8 +295,9 @@ impl Growth {
     }
 
     pub fn advent_level_reward(&self, level: i64) -> &[(i64, i64)] {
-        usize::try_from(level - 1)
-            .ok()
+        level
+            .checked_sub(1)
+            .and_then(|value| usize::try_from(value).ok())
             .and_then(|index| self.advent_level_rewards.get(index))
             .map_or(&[], Vec::as_slice)
     }
@@ -345,8 +350,9 @@ impl Growth {
 
 /// The EXP at which `level` starts, if the table reaches it.
 pub fn start_exp(table: &[i64], level: i64) -> Option<i64> {
-    usize::try_from(level - 1)
-        .ok()
+    level
+        .checked_sub(1)
+        .and_then(|value| usize::try_from(value).ok())
         .and_then(|index| table.get(index))
         .copied()
 }
@@ -358,7 +364,10 @@ pub fn exp_range(table: &[i64], level: i64, cap: i64) -> Option<(i64, i64)> {
     let high = if level >= cap {
         low
     } else {
-        start_exp(table, level + 1).map_or(low, |next| next - 1)
+        level
+            .checked_add(1)
+            .and_then(|next_level| start_exp(table, next_level))
+            .map_or(low, |next| next - 1)
     };
     Some((low, high))
 }

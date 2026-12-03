@@ -35,6 +35,11 @@ describe('parseNumberDraft', () => {
 
   it('accepts grouped digits and rejects non-numeric text', () => {
     expect(parseNumberDraft('1,234')).toBe(1_234);
+    expect(parseNumberDraft('1\u202f234\u00a0567')).toBe(1_234_567);
+    expect(parseNumberDraft('-0')).toBe(0);
+    expect(Object.is(parseNumberDraft('-0'), 0)).toBe(true);
+    expect(parseNumberDraft('0x10')).toBeNull();
+    expect(parseNumberDraft('1e3')).toBeNull();
     expect(parseNumberDraft('abc')).toBeNull();
   });
 });

@@ -3,7 +3,9 @@
 
 mod settings;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,8 +27,17 @@ use settings::{Settings, SettingsStore};
 /// to the first one, so the Rust side offers a native escape hatch.
 const CLOSE_FALLBACK: Duration = Duration::from_secs(3);
 
+const SESSION_CLOSED: u8 = 0;
+const SESSION_CLEAN: u8 = 1;
+const SESSION_DIRTY: u8 = 2;
+
 pub struct AppState {
     session: Mutex<Option<SaveSession>>,
+    /// Lock-free mirror of whether a session is open/dirty so `CloseRequested`
+    /// on the UI thread never blocks waiting for PBKDF2/disk I/O.
+    session_status: AtomicU8,
+    /// Prevents spawning duplicate native fallback dialogs on rapid close clicks.
+    fallback_open: AtomicBool,
     settings: Mutex<SettingsStore>,
     last_close: Mutex<Option<Instant>>,
 }
@@ -35,6 +46,8 @@ impl AppState {
     fn new(settings: SettingsStore) -> Self {
         Self {
             session: Mutex::new(None),
+            session_status: AtomicU8::new(SESSION_CLOSED),
+            fallback_open: AtomicBool::new(false),
             settings: Mutex::new(settings),
             last_close: Mutex::new(None),
         }
@@ -42,6 +55,15 @@ impl AppState {
 
     fn session(&self) -> std::sync::MutexGuard<'_, Option<SaveSession>> {
         self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_session_status(&self, session: Option<&SaveSession>) {
+        let status = match session {
+            None => SESSION_CLOSED,
+            Some(session) if session.dirty() => SESSION_DIRTY,
+            Some(_) => SESSION_CLEAN,
+        };
+        self.session_status.store(status, Ordering::Release);
     }
 
     fn settings(&self) -> std::sync::MutexGuard<'_, SettingsStore> {
@@ -73,6 +95,10 @@ impl AppState {
 /// Show a native confirmation when the webview did not handle a repeat close
 /// request. `close` drops the session and exits or destroys the window.
 fn show_close_fallback(app: &tauri::AppHandle, dirty: bool, close: impl FnOnce() + Send + 'static) {
+    let state = app.state::<AppState>();
+    if state.fallback_open.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let handle = app.clone();
     let message = if dirty {
         "The editor did not respond to the close request. Close without saving? Unsaved changes will be lost."
@@ -91,11 +117,14 @@ fn show_close_fallback(app: &tauri::AppHandle, dirty: bool, close: impl FnOnce()
         dialog = dialog.parent(&window);
     }
     dialog.show(move |confirmed| {
+        let state = handle.state::<AppState>();
+        state.fallback_open.store(false, Ordering::Release);
         if confirmed {
-            handle.state::<AppState>().session().take();
+            state.session().take();
+            state.set_session_status(None);
             close();
         } else {
-            handle.state::<AppState>().clear_close_request();
+            state.clear_close_request();
         }
     });
 }
@@ -145,23 +174,35 @@ fn game<T>(
 ) -> CommandResult<T> {
     let mut guard = state.session();
     let session = guard.as_mut().ok_or(Error::NotOpen)?;
-    // Every command runs here, reads and edits alike; an edit is kept for undo.
+    // Every command runs here, reads and edits alike; a successful edit is kept for undo.
     let mark = session.edit_mark();
     let result = {
         let mut game = session.catalog_game(Catalog::shared());
         run(&mut game)
     };
-    session.record_edit(mark)?;
-    result.map_err(Into::into)
+    match result {
+        Ok(value) => {
+            session.record_edit(mark)?;
+            state.set_session_status(Some(session));
+            Ok(value)
+        }
+        Err(error) => {
+            state.set_session_status(Some(session));
+            Err(error.into())
+        }
+    }
 }
 
 /// `None` when no save is open, otherwise the session's dirty flag.
 ///
-/// The lock is released before the result is used, so emitting an event that
-/// makes the UI call back into a save command cannot deadlock.
+/// Reads the lock-free atomic mirror so `CloseRequested` on the UI thread
+/// never blocks while a save is being decrypted or written on a worker thread.
 fn session_dirty(state: &AppState) -> Option<bool> {
-    let guard = state.session();
-    guard.as_ref().map(|session| session.dirty())
+    match state.session_status.load(Ordering::Acquire) {
+        SESSION_CLOSED => None,
+        SESSION_CLEAN => Some(false),
+        _ => Some(true),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -236,38 +277,42 @@ struct ScanResult {
 }
 
 #[tauri::command]
-fn slots_scan(path: Option<String>) -> CommandResult<ScanResult> {
-    let mut roots: Vec<PathBuf> = match path {
-        Some(path) if !path.trim().is_empty() => vec![PathBuf::from(path)],
-        _ => dsa_core::save::suggest_roots(),
-    };
-    if roots.is_empty() {
-        roots = dsa_core::save::suggest_roots();
-    }
-    let mut slots: Vec<SlotInfo> = Vec::new();
-    for root in &roots {
-        if !root.exists() {
-            continue;
-        }
-        for slot in dsa_core::save::discover(root)? {
-            if !slots.iter().any(|known| known.path == slot.path) {
-                slots.push(slot);
+async fn slots_scan(path: Option<String>) -> CommandResult<ScanResult> {
+    tauri::async_runtime::spawn_blocking(move || -> CommandResult<ScanResult> {
+        let roots: Vec<PathBuf> = match path {
+            Some(path) if !path.trim().is_empty() => vec![PathBuf::from(path)],
+            _ => dsa_core::save::suggest_roots(),
+        };
+        let mut slots: Vec<SlotInfo> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        for root in &roots {
+            if !root.exists() {
+                continue;
+            }
+            for slot in dsa_core::save::discover(root)? {
+                let key =
+                    std::fs::canonicalize(&slot.path).unwrap_or_else(|_| PathBuf::from(&slot.path));
+                if seen.insert(key) {
+                    slots.push(slot);
+                }
             }
         }
-    }
-    slots.sort_by(|left, right| {
-        right
-            .modified_ms
-            .cmp(&left.modified_ms)
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    Ok(ScanResult {
-        roots: roots
-            .into_iter()
-            .map(|root| root.to_string_lossy().to_string())
-            .collect(),
-        slots,
+        slots.sort_by(|left, right| {
+            right
+                .modified_ms
+                .cmp(&left.modified_ms)
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        Ok(ScanResult {
+            roots: roots
+                .into_iter()
+                .map(|root| root.to_string_lossy().to_string())
+                .collect(),
+            slots,
+        })
     })
+    .await
+    .map_err(|error| CommandError::from(error.to_string()))?
 }
 
 #[derive(Debug, Serialize)]
@@ -303,13 +348,20 @@ fn handle(session: &SaveSession) -> SaveHandle {
 }
 
 #[tauri::command]
-fn save_open(state: State<'_, AppState>, path: String) -> CommandResult<SaveHandle> {
-    // Open the new session first. If that fails (the game is still running, a
-    // journal is present, the file moved), the current session stays usable.
-    let session = SaveSession::open(path)?;
-    let handle = handle(&session);
-    *state.session() = Some(session);
-    Ok(handle)
+async fn save_open(app: tauri::AppHandle, path: String) -> CommandResult<SaveHandle> {
+    tauri::async_runtime::spawn_blocking(move || -> CommandResult<SaveHandle> {
+        // Open the new session first off the UI thread (256k PBKDF2 rounds).
+        // If that fails, the current session stays usable.
+        let session = SaveSession::open(path)?;
+        let handle = handle(&session);
+        let state = app.state::<AppState>();
+        let mut guard = state.session();
+        state.set_session_status(Some(&session));
+        *guard = Some(session);
+        Ok(handle)
+    })
+    .await
+    .map_err(|error| CommandError::from(error.to_string()))?
 }
 
 #[tauri::command]
@@ -322,6 +374,7 @@ fn save_current(state: State<'_, AppState>) -> Option<SaveHandle> {
 fn save_close(state: State<'_, AppState>) {
     state.clear_close_request();
     state.session().take();
+    state.set_session_status(None);
 }
 
 /// The UI kept editing after a native close request, so the next request
@@ -341,31 +394,50 @@ fn close_request_cancelled(state: State<'_, AppState>) {
 fn window_close(state: State<'_, AppState>, window: tauri::Window) -> CommandResult<()> {
     state.clear_close_request();
     state.session().take();
+    state.set_session_status(None);
     window.destroy().map_err(|error| error.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-fn save_write(state: State<'_, AppState>) -> CommandResult<WriteReport> {
-    let mut guard = state.session();
-    let session = guard.as_mut().ok_or(Error::NotOpen)?;
-    Ok(session.write()?)
+async fn save_write(app: tauri::AppHandle) -> CommandResult<WriteReport> {
+    tauri::async_runtime::spawn_blocking(move || -> CommandResult<WriteReport> {
+        let state = app.state::<AppState>();
+        let mut guard = state.session();
+        let session = guard.as_mut().ok_or(Error::NotOpen)?;
+        let report = session.write()?;
+        state.set_session_status(Some(session));
+        Ok(report)
+    })
+    .await
+    .map_err(|error| CommandError::from(error.to_string()))?
 }
 
 /// Takes back the latest edit not written yet, everything it changed included.
 #[tauri::command]
-fn save_undo(state: State<'_, AppState>) -> CommandResult<SaveHandle> {
-    let mut guard = state.session();
-    let session = guard.as_mut().ok_or(Error::NotOpen)?;
-    session.undo()?;
-    Ok(handle(session))
+async fn save_undo(app: tauri::AppHandle) -> CommandResult<SaveHandle> {
+    tauri::async_runtime::spawn_blocking(move || -> CommandResult<SaveHandle> {
+        let state = app.state::<AppState>();
+        let mut guard = state.session();
+        let session = guard.as_mut().ok_or(Error::NotOpen)?;
+        session.undo()?;
+        state.set_session_status(Some(session));
+        Ok(handle(session))
+    })
+    .await
+    .map_err(|error| CommandError::from(error.to_string()))?
 }
 
 #[tauri::command]
-fn save_backup(state: State<'_, AppState>) -> CommandResult<String> {
-    let mut guard = state.session();
-    let session = guard.as_mut().ok_or(Error::NotOpen)?;
-    Ok(session.backup_now()?)
+async fn save_backup(app: tauri::AppHandle) -> CommandResult<String> {
+    tauri::async_runtime::spawn_blocking(move || -> CommandResult<String> {
+        let state = app.state::<AppState>();
+        let mut guard = state.session();
+        let session = guard.as_mut().ok_or(Error::NotOpen)?;
+        Ok(session.backup_now()?)
+    })
+    .await
+    .map_err(|error| CommandError::from(error.to_string()))?
 }
 
 // ------------------------------------------------------------------ gameplay
@@ -380,9 +452,27 @@ fn player_name_set(state: State<'_, AppState>, name: String) -> CommandResult<()
     game(&state, |game| game.set_player_name(&name))
 }
 
+#[derive(Debug, Deserialize)]
+struct AdventureEntry {
+    field: String,
+    value: i64,
+}
+
 #[tauri::command]
 fn adventure_set(state: State<'_, AppState>, field: String, value: i64) -> CommandResult<()> {
     game(&state, |game| game.set_adventure(&field, value))
+}
+
+#[tauri::command]
+fn adventure_set_batch(
+    state: State<'_, AppState>,
+    entries: Vec<AdventureEntry>,
+) -> CommandResult<()> {
+    let pairs: Vec<(String, i64)> = entries
+        .into_iter()
+        .map(|entry| (entry.field, entry.value))
+        .collect();
+    game(&state, |game| game.set_adventure_batch(&pairs))
 }
 
 #[tauri::command]
@@ -390,9 +480,24 @@ fn currencies_get(state: State<'_, AppState>) -> CommandResult<Vec<Currency>> {
     game(&state, |game| game.currencies())
 }
 
+#[derive(Debug, Deserialize)]
+struct CurrencyAmount {
+    cid: i64,
+    amount: i64,
+}
+
 #[tauri::command]
 fn currency_set(state: State<'_, AppState>, cid: i64, amount: i64) -> CommandResult<()> {
     game(&state, |game| game.set_currency(cid, amount))
+}
+
+#[tauri::command]
+fn currencies_set(state: State<'_, AppState>, entries: Vec<CurrencyAmount>) -> CommandResult<()> {
+    let pairs: Vec<(i64, i64)> = entries
+        .into_iter()
+        .map(|entry| (entry.cid, entry.amount))
+        .collect();
+    game(&state, |game| game.set_currencies_batch(&pairs))
 }
 
 #[tauri::command]
@@ -788,11 +893,11 @@ fn world_places_undo(
     ids: Vec<i64>,
 ) -> CommandResult<i64> {
     if !state.settings().current().allow_undo {
-        return Err(
+        return Err(Error::Blocked(
             "Undoing progress is turned off. Turn on \"Allow undoing progress\" in Settings first."
-                .to_string()
                 .into(),
-        );
+        )
+        .into());
     }
     game(&state, |game| game.undo_world_places(kind, &ids))
 }
@@ -842,9 +947,17 @@ fn raw_update(
     let mut guard = state.session();
     let session = guard.as_mut().ok_or(Error::NotOpen)?;
     let mark = session.edit_mark();
-    let result = session.raw_update(&table, rowid, &column, &value, advanced);
-    session.record_edit(mark)?;
-    Ok(result?)
+    match session.raw_update(&table, rowid, &column, &value, advanced) {
+        Ok(()) => {
+            session.record_edit(mark)?;
+            state.set_session_status(Some(session));
+            Ok(())
+        }
+        Err(error) => {
+            state.set_session_status(Some(session));
+            Err(error.into())
+        }
+    }
 }
 
 pub fn run() {
@@ -877,8 +990,10 @@ pub fn run() {
             overview_get,
             player_name_set,
             adventure_set,
+            adventure_set_batch,
             currencies_get,
             currency_set,
+            currencies_set,
             inventory_get,
             stack_set,
             stack_add,

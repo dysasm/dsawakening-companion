@@ -4,7 +4,7 @@
 //! the game's own textures, packed into the desktop app's sprite sheet by
 //! `scripts/gen-icons.mjs`; this module only carries the cell offsets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -256,8 +256,11 @@ struct CategoryFile {
 pub struct Catalog {
     items: HashMap<i64, SeedItem>,
     categories: Vec<Category>,
+    category_index: HashMap<String, usize>,
     recipes: Vec<RecipeSeed>,
+    recipe_index: HashMap<i64, usize>,
     titles: Vec<TitleSeed>,
+    title_ids: HashSet<i64>,
     skills: HashMap<i64, Vec<SkillSeed>>,
     skill_effects: HashMap<String, SkillEffect>,
     attack_color: String,
@@ -282,11 +285,27 @@ impl Catalog {
             .into_iter()
             .filter_map(|(key, cid)| key.parse::<i64>().ok().map(|key| (key, cid)))
             .collect();
+        let category_index = categories
+            .categories
+            .iter()
+            .enumerate()
+            .map(|(index, category)| (category.key.clone(), index))
+            .collect();
+        let recipe_index = recipes
+            .recipes
+            .iter()
+            .enumerate()
+            .map(|(index, recipe)| (recipe.key, index))
+            .collect();
+        let title_ids = titles.titles.iter().map(|title| title.id).collect();
         Ok(Self {
             items,
             categories: categories.categories,
+            category_index,
             recipes: recipes.recipes,
+            recipe_index,
             titles: titles.titles,
+            title_ids,
             skills: skills
                 .heroes
                 .into_iter()
@@ -328,7 +347,9 @@ impl Catalog {
     }
 
     pub fn category(&self, key: &str) -> Option<&Category> {
-        self.categories.iter().find(|category| category.key == key)
+        self.category_index
+            .get(key)
+            .and_then(|&index| self.categories.get(index))
     }
 
     pub fn recipes(&self) -> &[RecipeSeed] {
@@ -336,11 +357,17 @@ impl Catalog {
     }
 
     pub fn recipe(&self, key: i64) -> Option<&RecipeSeed> {
-        self.recipes.iter().find(|recipe| recipe.key == key)
+        self.recipe_index
+            .get(&key)
+            .and_then(|&index| self.recipes.get(index))
     }
 
     pub fn titles(&self) -> &[TitleSeed] {
         &self.titles
+    }
+
+    pub fn has_title(&self, id: i64) -> bool {
+        self.title_ids.contains(&id)
     }
 
     /// A hero's skill slots in the game's order, or none for an unknown hero.

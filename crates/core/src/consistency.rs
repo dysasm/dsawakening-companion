@@ -104,9 +104,11 @@ impl ConsistencyReport {
 /// Check the links and team rules that the game's schema does not enforce.
 pub(crate) fn check(conn: &Connection, user_id: i64) -> Result<ConsistencyReport> {
     let mut report = ConsistencyReport::default();
-    if has_column(conn, "tb_equipment", "GEM_DBID")?
-        && has_column(conn, "tb_equipment", "DELETED_DATE")?
-        && has_column(conn, "tb_gem", "DELETED_DATE")?
+    let equip_cols = table_columns(conn, "tb_equipment")?;
+    let gem_cols = table_columns(conn, "tb_gem")?;
+    if equip_cols.contains("GEM_DBID")
+        && equip_cols.contains("DELETED_DATE")
+        && gem_cols.contains("DELETED_DATE")
     {
         check_gem_links(conn, user_id, &mut report)?;
     }
@@ -160,19 +162,19 @@ fn check_gem_links(conn: &Connection, user_id: i64, report: &mut ConsistencyRepo
 }
 
 fn check_teams(conn: &Connection, user_id: i64, report: &mut ConsistencyReport) -> Result<()> {
-    let team_columns = [
+    let team_cols = table_columns(conn, "tb_team")?;
+    let required = [
         "PAGE_ID",
         "SLOT1_CHARACTER_CID",
         "SLOT2_CHARACTER_CID",
         "SLOT3_CHARACTER_CID",
     ];
-    for column in team_columns {
-        if !has_column(conn, "tb_team", column)? {
-            return Ok(());
-        }
+    if !required.iter().all(|column| team_cols.contains(*column)) {
+        return Ok(());
     }
 
-    let owned: Option<HashSet<i64>> = if has_column(conn, "tb_character", "CHARACTER_CID")? {
+    let char_cols = table_columns(conn, "tb_character")?;
+    let owned: Option<HashSet<i64>> = if char_cols.contains("CHARACTER_CID") {
         let mut owned = HashSet::new();
         let mut statement =
             conn.prepare("SELECT CHARACTER_CID FROM tb_character WHERE USER_DBID=?")?;
@@ -264,8 +266,8 @@ fn check_teams(conn: &Connection, user_id: i64, report: &mut ConsistencyReport) 
         }
     }
 
-    if has_column(conn, "tb_user", "SELECTED_TEAM_PAGE_ID")?
-        && has_column(conn, "tb_user", "SELECTED_PAGE_SLOT_INDEX")?
+    let user_cols = table_columns(conn, "tb_user")?;
+    if user_cols.contains("SELECTED_TEAM_PAGE_ID") && user_cols.contains("SELECTED_PAGE_SLOT_INDEX")
     {
         let selected: Option<(i64, i64)> = conn
             .query_row(
@@ -306,21 +308,20 @@ fn check_teams(conn: &Connection, user_id: i64, report: &mut ConsistencyReport) 
     Ok(())
 }
 
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
     let exists: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
         [table],
         |row| row.get(0),
     )?;
     if exists == 0 {
-        return Ok(false);
+        return Ok(HashSet::new());
     }
     let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+    let mut columns = HashSet::new();
     for row in rows {
-        if row? == column {
-            return Ok(true);
-        }
+        columns.insert(row?);
     }
-    Ok(false)
+    Ok(columns)
 }

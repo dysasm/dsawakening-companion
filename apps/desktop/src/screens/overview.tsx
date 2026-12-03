@@ -9,6 +9,7 @@ import {
   MapPin,
   PackagePlus,
   Pencil,
+  RefreshCw,
   Shield,
   Sparkles,
   Sword,
@@ -18,8 +19,8 @@ import {
   Wand2,
   Zap,
 } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
-import { ConfirmButton } from '@/components/common';
+import { type ReactNode, useId, useState } from 'react';
+import { ConfirmButton, EmptyPanel } from '@/components/common';
 import { NumberField } from '@/components/fields';
 import { ItemIcon } from '@/components/item-icon';
 import { KeyValue, PageHeader, Panel } from '@/components/page';
@@ -27,6 +28,7 @@ import { QuestsDialog } from '@/components/quests-dialog';
 import { InfoNote } from '@/components/summary';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -38,17 +40,22 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { consistencyIssues } from '@/lib/consistency';
 import { FATES_INVITATION_CID, MAX_PLAY_TIME, MAX_STACK, currencyLimit } from '@/lib/limits';
+import { parseNumberDraft } from '@/lib/numbers';
 import { formatNumber, itemName, useApp } from '@/lib/store';
 import type { ConsistencyReport, GrowthLimits, MainQuest, Story } from '@/lib/types';
 
 export function OverviewScreen() {
   const overview = useApp((state) => state.overview);
+  const overviewError = useApp((state) => state.overviewError);
   const save = useApp((state) => state.save);
   const language = useApp((state) => state.settings.language);
   const pending = useApp((state) => state.pending);
+  const loadOverview = useApp((state) => state.loadOverview);
   const setPlayerName = useApp((state) => state.setPlayerName);
   const setAdventureBatch = useApp((state) => state.setAdventureBatch);
   const setCurrency = useApp((state) => state.setCurrency);
@@ -61,13 +68,42 @@ export function OverviewScreen() {
   const [fillOpen, setFillOpen] = useState(false);
   const [rewardsOpen, setRewardsOpen] = useState(false);
 
-  if (!overview || !save) {
-    return <div className="h-40 animate-pulse rounded-xl border bg-card/40" />;
+  if (!save) return null;
+
+  if (!overview) {
+    if (overviewError) {
+      return (
+        <EmptyPanel
+          icon={<AlertTriangle />}
+          title="Could not load the overview"
+          description={overviewError}
+          action={
+            <Button size="sm" variant="outline" onClick={() => void loadOverview()}>
+              <RefreshCw />
+              Retry
+            </Button>
+          }
+        />
+      );
+    }
+    return (
+      <div className="space-y-5">
+        <Skeleton className="h-14 w-80 rounded-xl" />
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {['a', 'b', 'c', 'd'].map((key) => (
+            <Skeleton key={key} className="h-24 rounded-xl" />
+          ))}
+        </div>
+        <Skeleton className="h-44 rounded-xl" />
+      </div>
+    );
   }
 
+  const busy = pending !== null;
   const counts = overview.counts;
   const rankName =
-    (language === 'fr' ? overview.adventureRankFr : overview.adventureRankEn) || `Grade ${overview.adventureGrade}`;
+    (language === 'fr' ? overview.adventureRankFr || overview.adventureRankEn : overview.adventureRankEn) ||
+    `Grade ${overview.adventureGrade}`;
 
   return (
     <div className="space-y-5">
@@ -75,24 +111,29 @@ export function OverviewScreen() {
         title={
           <span className="flex flex-wrap items-center gap-2">
             Welcome back, {overview.playerName || 'adventurer'}
-            <Button variant="ghost" size="icon-sm" title="Rename player" onClick={() => setRenameOpen(true)}>
-              <Pencil />
-              <span className="sr-only">Rename player</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" disabled={busy} onClick={() => setRenameOpen(true)}>
+                  <Pencil />
+                  <span className="sr-only">Rename player</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Rename player</TooltipContent>
+            </Tooltip>
           </span>
         }
         description="A snapshot of the account, its collection, and the save file itself."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => setRankOpen(true)}>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setRankOpen(true)}>
               <Sparkles />
               Edit Mercenary Corps
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setRewardsOpen(true)}>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setRewardsOpen(true)}>
               <Gift />
               Quests
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setFillOpen(true)}>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setFillOpen(true)}>
               <Wand2 />
               Fill material stacks
             </Button>
@@ -148,7 +189,7 @@ export function OverviewScreen() {
             name={itemName(currency.item, language)}
             icon={currency.item}
             amount={currency.amount}
-            busy={pending !== null}
+            busy={busy}
             onCommit={(amount) => void setCurrency(currency.item.cid, amount)}
           />
         ))}
@@ -185,20 +226,28 @@ export function OverviewScreen() {
           description="Bulk edits. Each one only changes this save; nothing is written until you save."
         >
           <div className="space-y-2">
-            <Button
-              variant="outline"
-              className="w-full justify-start"
-              title={`Set Fate's Invitation (CID ${formatNumber(FATES_INVITATION_CID)}) on the Inventory screen, then buy the character in the game's shop.`}
-              onClick={() => setSection('inventory')}
-            >
-              <PackagePlus />
-              Fate's Invitation route
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  className="w-full justify-start"
+                  disabled={busy}
+                  onClick={() => setSection('inventory')}
+                >
+                  <PackagePlus />
+                  Fate's Invitation route
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs">
+                Set Fate's Invitation (CID {formatNumber(FATES_INVITATION_CID)}) on the Inventory screen, then buy the
+                character in the game's shop.
+              </TooltipContent>
+            </Tooltip>
             <ConfirmButton
               title="Unlock every title?"
               description="Sets every title bit while preserving the favorite-title mask."
               confirmLabel="Unlock all"
-              disabled={counts.titlesUnlocked >= counts.titlesTotal}
+              disabled={busy || counts.titlesUnlocked >= counts.titlesTotal}
               onConfirm={() => void unlockAllTitles()}
               variant="outline"
               className="w-full justify-start"
@@ -210,7 +259,7 @@ export function OverviewScreen() {
               title="Learn every recipe?"
               description="Sets every cooking recipe bit in tb_switch."
               confirmLabel="Learn all"
-              disabled={counts.recipesKnown >= counts.recipesTotal}
+              disabled={busy || counts.recipesKnown >= counts.recipesTotal}
               onConfirm={() => void unlockAllRecipes()}
               variant="outline"
               className="w-full justify-start"
@@ -218,7 +267,12 @@ export function OverviewScreen() {
               <Utensils />
               Learn every recipe
             </ConfirmButton>
-            <Button variant="outline" className="w-full justify-start" onClick={() => setFillOpen(true)}>
+            <Button
+              variant="outline"
+              className="w-full justify-start"
+              disabled={busy}
+              onClick={() => setFillOpen(true)}
+            >
               <Wand2 />
               Fill material stacks
             </Button>
@@ -243,10 +297,9 @@ export function OverviewScreen() {
         open={renameOpen}
         onOpenChange={setRenameOpen}
         initial={overview.playerName}
-        busy={pending !== null}
-        onSave={(name) => {
-          void setPlayerName(name);
-          setRenameOpen(false);
+        busy={busy}
+        onSave={async (name) => {
+          if (await setPlayerName(name)) setRenameOpen(false);
         }}
       />
       <RankDialog
@@ -259,20 +312,18 @@ export function OverviewScreen() {
           playTime: overview.playTime,
         }}
         limits={overview.adventureLimits}
-        busy={pending !== null}
-        onSave={(patch) => {
-          void setAdventureBatch(patch);
-          setRankOpen(false);
+        busy={busy}
+        onSave={async (patch) => {
+          if (await setAdventureBatch(patch)) setRankOpen(false);
         }}
       />
       <QuestsDialog open={rewardsOpen} onOpenChange={setRewardsOpen} />
       <FillDialog
         open={fillOpen}
         onOpenChange={setFillOpen}
-        busy={pending !== null}
-        onSave={(count) => {
-          void fillStacks(count);
-          setFillOpen(false);
+        busy={busy}
+        onSave={async (count) => {
+          if (await fillStacks(count)) setFillOpen(false);
         }}
       />
     </div>
@@ -310,14 +361,16 @@ function ConsistencyPanel({ report }: { report: ConsistencyReport }) {
 
 function Metric({ icon, label, value, detail }: { icon: ReactNode; label: string; value: string; detail: string }) {
   return (
-    <div className="rounded-xl border bg-card/70 p-4 shadow-xs">
+    <Card className="gap-0 border bg-card/70 p-4 shadow-xs ring-0">
       <div className="flex items-center gap-2 text-sm text-muted-foreground [&_svg]:size-4">
         {icon}
         {label}
       </div>
       <div className="mt-2 font-heading text-lg font-semibold tracking-tight">{value}</div>
-      <div className="mt-0.5 truncate text-xs text-muted-foreground">{detail}</div>
-    </div>
+      <div className="mt-0.5 truncate text-xs text-muted-foreground" title={detail}>
+        {detail}
+      </div>
+    </Card>
   );
 }
 
@@ -368,6 +421,7 @@ function CurrencyCard({
   onCommit: (amount: number) => void;
 }) {
   const limit = currencyLimit(cid);
+  const atCap = amount >= limit.max;
   return (
     <div className="flex items-center gap-3 rounded-lg border bg-background/30 p-3">
       <ItemIcon item={icon} size={42} />
@@ -376,24 +430,34 @@ function CurrencyCard({
         <div className="font-mono text-xs text-muted-foreground">CID {cid}</div>
       </div>
       <div className="flex flex-col items-end gap-1">
-        <NumberField value={amount} onCommit={onCommit} max={limit.max} disabled={busy} />
+        <NumberField value={amount} onCommit={onCommit} max={limit.max} disabled={busy} ariaLabel={`${name} balance`} />
         {limit.observed ? (
-          <button
-            type="button"
-            className="text-xs text-brand hover:underline disabled:opacity-50"
-            disabled={busy || amount >= limit.max}
-            title={amount >= limit.max ? 'Already at or above the highest seen balance' : undefined}
-            onClick={() => onCommit(limit.max)}
-          >
-            Set highest seen
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  className="h-auto p-0 text-xs text-brand"
+                  disabled={busy || atCap}
+                  onClick={() => onCommit(limit.max)}
+                >
+                  Set highest seen
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              {atCap ? 'Already at or above the highest seen balance' : `Set to ${formatNumber(limit.max)}`}
+            </TooltipContent>
+          </Tooltip>
         ) : (
-          <span
-            className="text-xs text-muted-foreground"
-            title="No nonzero balance for this currency exists in the reference save"
-          >
-            No observed balance
-          </span>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="text-xs text-muted-foreground">No observed balance</span>
+            </TooltipTrigger>
+            <TooltipContent>No nonzero balance for this currency exists in the reference save</TooltipContent>
+          </Tooltip>
         )}
       </div>
     </div>
@@ -411,14 +475,17 @@ function RenameDialog({
   onOpenChange: (open: boolean) => void;
   initial: string;
   busy: boolean;
-  onSave: (name: string) => void;
+  onSave: (name: string) => unknown;
 }) {
+  const inputId = useId();
   const [name, setName] = useState(initial);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) setName(initial);
   }
+  const trimmed = name.trim();
+  const unchanged = trimmed === initial.trim();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -428,28 +495,35 @@ function RenameDialog({
             The nickname is stored in tb_advent_status and shown on the save select screen.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-2">
-          <Label htmlFor="player-name">Nickname</Label>
-          <Input
-            id="player-name"
-            value={name}
-            maxLength={32}
-            onChange={(event) => setName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && name.trim()) onSave(name.trim());
-            }}
-          />
-          <p className="text-xs text-muted-foreground">1–32 characters.</p>
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button disabled={busy || !name.trim()} onClick={() => onSave(name.trim())}>
-            {busy ? <Spinner /> : <Pencil />}
-            Rename
-          </Button>
-        </DialogFooter>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy || !trimmed || unchanged) return;
+            void onSave(trimmed);
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor={inputId}>Nickname</Label>
+            <Input
+              id={inputId}
+              value={name}
+              maxLength={32}
+              disabled={busy}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">1–32 characters.</p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !trimmed || unchanged}>
+              {busy ? <Spinner /> : <Pencil />}
+              Rename
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
@@ -468,28 +542,52 @@ function RankDialog({
   initial: { grade: number; level: number; exp: number; playTime: number };
   limits: GrowthLimits;
   busy: boolean;
-  onSave: (patch: Record<string, number>) => void;
+  onSave: (patch: Record<string, number>) => unknown;
 }) {
-  const [level, setLevel] = useState(initial.level);
-  const [exp, setExp] = useState(initial.exp);
-  const [playTime, setPlayTime] = useState(initial.playTime);
+  const baseId = useId();
+  const [levelDraft, setLevelDraft] = useState(String(initial.level));
+  const [expDraft, setExpDraft] = useState(String(initial.exp));
+  const [playTimeDraft, setPlayTimeDraft] = useState(String(initial.playTime));
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
-      setLevel(initial.level);
-      setExp(initial.exp);
-      setPlayTime(initial.playTime);
+      setLevelDraft(String(initial.level));
+      setExpDraft(String(initial.exp));
+      setPlayTimeDraft(String(initial.playTime));
     }
   }
 
+  const maxLevel = Math.max(limits.level, initial.level);
+  const parsedLevel = parseNumberDraft(levelDraft);
+  const parsedExp = parseNumberDraft(expDraft);
+  const parsedPlayTime = parseNumberDraft(playTimeDraft);
+
+  const levelValid =
+    parsedLevel !== null && Number.isInteger(parsedLevel) && parsedLevel >= 1 && parsedLevel <= maxLevel;
+  const levelChanged = levelValid && parsedLevel !== initial.level;
+  const expValid =
+    levelChanged ||
+    (parsedExp !== null &&
+      Number.isInteger(parsedExp) &&
+      parsedExp >= limits.expMin &&
+      parsedExp <= Math.max(limits.exp, initial.exp));
+  const playTimeValid =
+    parsedPlayTime !== null &&
+    Number.isInteger(parsedPlayTime) &&
+    parsedPlayTime >= 0 &&
+    parsedPlayTime <= Math.max(MAX_PLAY_TIME, initial.playTime);
+
+  const allValid = levelValid && expValid && playTimeValid;
+
   // EXP is a running total that follows the level: a level change writes the
   // new level's start EXP, so the EXP field only edits within the saved level.
-  const levelChanged = level !== initial.level;
   const patch: Record<string, number> = {};
-  if (levelChanged) patch.level = level;
-  else if (exp !== initial.exp) patch.exp = exp;
-  if (playTime !== initial.playTime) patch.playTime = playTime;
+  if (allValid) {
+    if (levelChanged && parsedLevel !== null) patch.level = parsedLevel;
+    else if (parsedExp !== null && parsedExp !== initial.exp) patch.exp = parsedExp;
+    if (parsedPlayTime !== null && parsedPlayTime !== initial.playTime) patch.playTime = parsedPlayTime;
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -498,62 +596,74 @@ function RankDialog({
           <DialogTitle>Mercenary Corps</DialogTitle>
           <DialogDescription>The corps grade, level and EXP live in tb_advent_status.</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label>Grade</Label>
-            <p className="numeric text-sm">{initial.grade}</p>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy || !allValid || Object.keys(patch).length === 0) return;
+            void onSave(patch);
+          }}
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <span className="block text-sm font-medium">Grade</span>
+              <p className="numeric flex h-9 items-center text-sm">{initial.grade}</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${baseId}-level`}>Level</Label>
+              <Input
+                id={`${baseId}-level`}
+                value={levelDraft}
+                inputMode="numeric"
+                disabled={busy}
+                aria-invalid={!levelValid}
+                className="numeric text-right"
+                onChange={(event) => setLevelDraft(event.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${baseId}-exp`}>{levelChanged ? 'EXP (set by the new level)' : 'EXP'}</Label>
+              <Input
+                id={`${baseId}-exp`}
+                value={levelChanged ? String(initial.exp) : expDraft}
+                inputMode="numeric"
+                disabled={busy || levelChanged}
+                aria-invalid={!expValid}
+                className="numeric text-right"
+                onChange={(event) => setExpDraft(event.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${baseId}-playtime`}>Play time (seconds)</Label>
+              <Input
+                id={`${baseId}-playtime`}
+                value={playTimeDraft}
+                inputMode="numeric"
+                disabled={busy}
+                aria-invalid={!playTimeValid}
+                className="numeric text-right"
+                onChange={(event) => setPlayTimeDraft(event.target.value)}
+              />
+            </div>
           </div>
-          <Field label="Level" value={level} onChange={setLevel} min={1} max={Math.max(limits.level, initial.level)} />
-          <Field
-            label={levelChanged ? 'EXP (set by the new level)' : 'EXP'}
-            value={levelChanged ? initial.exp : exp}
-            onChange={setExp}
-            min={limits.expMin}
-            max={limits.exp}
-            disabled={levelChanged}
-          />
-          <Field label="Play time (seconds)" value={playTime} onChange={setPlayTime} max={MAX_PLAY_TIME} />
-        </div>
-        <p className="text-xs text-muted-foreground">
-          The grade is read-only. It follows the promotion quests the save records, and each promotion unlocks the next
-          hero and karma breakthrough. Play the game to advance it. The live servers cap the corps at level{' '}
-          {limits.level}; EXP at level {initial.level} runs from {formatNumber(limits.expMin)} to{' '}
-          {formatNumber(limits.exp)}.
-        </p>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button disabled={busy || Object.keys(patch).length === 0} onClick={() => onSave(patch)}>
-            {busy ? <Spinner /> : <Sparkles />}
-            Apply
-          </Button>
-        </DialogFooter>
+          <p className="text-xs text-muted-foreground">
+            The grade is read-only. It follows the promotion quests the save records, and each promotion unlocks the
+            next hero and karma breakthrough. Play the game to advance it. The live servers cap the corps at level{' '}
+            {limits.level}; EXP at level {initial.level} runs from {formatNumber(limits.expMin)} to{' '}
+            {formatNumber(limits.exp)}.
+          </p>
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !allValid || Object.keys(patch).length === 0}>
+              {busy ? <Spinner /> : <Sparkles />}
+              Apply
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChange,
-  min,
-  max,
-  disabled,
-}: {
-  label: string;
-  value: number;
-  onChange: (value: number) => void;
-  min?: number;
-  max?: number;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
-      <NumberField value={value} onCommit={onChange} min={min} max={max} disabled={disabled} className="w-full" />
-    </div>
   );
 }
 
@@ -566,9 +676,18 @@ function FillDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   busy: boolean;
-  onSave: (count: number) => void;
+  onSave: (count: number) => unknown;
 }) {
-  const [count, setCount] = useState(999);
+  const inputId = useId();
+  const [draft, setDraft] = useState(String(MAX_STACK));
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setDraft(String(MAX_STACK));
+  }
+  const parsed = parseNumberDraft(draft);
+  const valid = parsed !== null && Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_STACK;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -580,31 +699,47 @@ function FillDialog({
             {formatNumber(MAX_STACK)}.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-2">
-          <Label htmlFor="stack-count">Count</Label>
-          <Input
-            id="stack-count"
-            value={count}
-            inputMode="numeric"
-            onChange={(event) => setCount(Number(event.target.value.replaceAll(',', '')) || 0)}
-          />
-        </div>
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button disabled={busy || count < 0 || count > MAX_STACK} onClick={() => onSave(count)}>
-            {busy ? <Spinner /> : <Wand2 />}
-            Fill material stacks
-          </Button>
-        </DialogFooter>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy || !valid || parsed === null) return;
+            void onSave(parsed);
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor={inputId}>Count</Label>
+            <Input
+              id={inputId}
+              value={draft}
+              inputMode="numeric"
+              disabled={busy}
+              aria-invalid={draft.trim() !== '' && !valid}
+              className="numeric text-right"
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            {draft.trim() !== '' && !valid && (
+              <p className="text-xs text-destructive">Enter a whole number between 1 and {formatNumber(MAX_STACK)}.</p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !valid}>
+              {busy ? <Spinner /> : <Wand2 />}
+              Fill material stacks
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
 function StoryNote({ story, language }: { story: Story; language: string }) {
-  const name = (quest: MainQuest) => `${quest.number}. ${language === 'fr' ? quest.nameFr : quest.nameEn}`;
+  const name = (quest: MainQuest) =>
+    `${quest.number}. ${language === 'fr' ? quest.nameFr || quest.nameEn : quest.nameEn}`;
   const next = story.nextPromotion;
   return (
     <InfoNote>
@@ -615,7 +750,7 @@ function StoryNote({ story, language }: { story: Story; language: string }) {
       {next && (
         <>
           {' '}
-          · next promotion, {language === 'fr' ? next.rankFr : next.rankEn}:{' '}
+          · next promotion, {language === 'fr' ? next.rankFr || next.rankEn : next.rankEn}:{' '}
           {next.storyDone ? 'the exam is open, take it in game' : `the exam opens after quest ${name(next.requires)}`}
         </>
       )}
@@ -624,7 +759,8 @@ function StoryNote({ story, language }: { story: Story; language: string }) {
 }
 
 function formatPlayTime(seconds: number): string {
-  if (!seconds) return '0 min';
+  if (seconds <= 0) return '0 min';
+  if (seconds < 60) return '< 1 min';
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   if (hours >= 24) {

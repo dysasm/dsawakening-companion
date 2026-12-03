@@ -1,7 +1,8 @@
-import { Minus, Plus } from 'lucide-react';
+import { Minus, Plus, Search, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { clampBigNumberDraft, clampNumberDraft, parseBigNumberDraft, parseNumberDraft } from '@/lib/numbers';
 import { useApp } from '@/lib/store';
 import { cn } from '@/lib/utils';
@@ -11,6 +12,7 @@ import { cn } from '@/lib/utils';
  * does not fire one backend write per keystroke.
  */
 export function NumberField({
+  id,
   value,
   onCommit,
   min = 0,
@@ -20,8 +22,9 @@ export function NumberField({
   placeholder,
   ariaLabel,
 }: {
+  id?: string;
   value: number;
-  onCommit: (value: number) => void;
+  onCommit: (value: number) => unknown;
   min?: number;
   max?: number;
   disabled?: boolean;
@@ -29,12 +32,16 @@ export function NumberField({
   placeholder?: string;
   ariaLabel?: string;
 }) {
-  const [draft, setDraft] = useState(String(value));
+  // null means "not editing; show the prop value directly" — avoids effect sync
+  // races and ensures failed commits snap back to the real saved value.
+  const [draft, setDraft] = useState<string | null>(null);
   const draftActive = useRef(false);
 
-  useEffect(() => {
-    setDraft(String(value));
-  }, [value]);
+  const markDraft = (active: boolean): void => {
+    if (draftActive.current === active) return;
+    draftActive.current = active;
+    useApp.getState().markDraft(active);
+  };
 
   useEffect(() => {
     return () => {
@@ -45,35 +52,29 @@ export function NumberField({
     };
   }, []);
 
-  const markDraft = (active: boolean): void => {
-    if (draftActive.current === active) return;
-    draftActive.current = active;
-    useApp.getState().markDraft(active);
-  };
-
   const commit = (): void => {
+    if (!draftActive.current || draft === null) {
+      setDraft(null);
+      return;
+    }
     markDraft(false);
-    const parsed = parseNumberDraft(draft);
-    if (parsed === null) {
-      setDraft(String(value));
-      return;
-    }
+    const currentDraft = draft;
+    setDraft(null);
+    const parsed = parseNumberDraft(currentDraft);
+    if (parsed === null) return;
     const next = clampNumberDraft(parsed, value, min, max);
-    if (next === null) {
-      setDraft(String(value));
-      return;
-    }
-    setDraft(String(next));
-    onCommit(next);
+    if (next === null) return;
+    void onCommit(next);
   };
 
   return (
     <Input
+      id={id}
       type="text"
       inputMode="numeric"
       aria-label={ariaLabel}
       className={cn('numeric h-8 w-28 text-right', className)}
-      value={draft}
+      value={draft ?? String(value)}
       disabled={disabled}
       placeholder={placeholder}
       onChange={(event) => {
@@ -84,8 +85,8 @@ export function NumberField({
       onKeyDown={(event) => {
         if (event.key === 'Enter') event.currentTarget.blur();
         if (event.key === 'Escape') {
-          setDraft(String(value));
           markDraft(false);
+          setDraft(null);
           event.currentTarget.blur();
         }
       }}
@@ -98,6 +99,7 @@ export function NumberField({
  * move a step at a time, such as a level. Each press commits at once.
  */
 export function StepperField({
+  id,
   value,
   onCommit,
   min = 0,
@@ -106,8 +108,9 @@ export function StepperField({
   className,
   ariaLabel,
 }: {
+  id?: string;
   value: number;
-  onCommit: (value: number) => void;
+  onCommit: (value: number) => unknown;
   min?: number;
   max: number;
   disabled?: boolean;
@@ -116,17 +119,23 @@ export function StepperField({
 }) {
   return (
     <div className={cn('flex items-center gap-1', className)}>
-      <Button
-        variant="outline"
-        size="icon-sm"
-        disabled={disabled || value <= min}
-        title={`Lower ${ariaLabel}`}
-        onClick={() => onCommit(Math.max(min, value - 1))}
-      >
-        <Minus />
-        <span className="sr-only">Lower {ariaLabel}</span>
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            disabled={disabled || value <= min}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => void onCommit(Math.max(min, value - 1))}
+          >
+            <Minus />
+            <span className="sr-only">Lower {ariaLabel}</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Lower {ariaLabel}</TooltipContent>
+      </Tooltip>
       <NumberField
+        id={id}
         value={value}
         onCommit={onCommit}
         min={min}
@@ -135,16 +144,21 @@ export function StepperField({
         ariaLabel={ariaLabel}
         className="h-8 w-14 text-center"
       />
-      <Button
-        variant="outline"
-        size="icon-sm"
-        disabled={disabled || value >= max}
-        title={`Raise ${ariaLabel}`}
-        onClick={() => onCommit(Math.min(max, value + 1))}
-      >
-        <Plus />
-        <span className="sr-only">Raise {ariaLabel}</span>
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            disabled={disabled || value >= max}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => void onCommit(Math.min(max, value + 1))}
+          >
+            <Plus />
+            <span className="sr-only">Raise {ariaLabel}</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Raise {ariaLabel}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }
@@ -157,6 +171,7 @@ export function StepperField({
  * IPC boundary.
  */
 export function BigNumberField({
+  id,
   value,
   onCommit,
   min = 0n,
@@ -166,8 +181,9 @@ export function BigNumberField({
   placeholder,
   ariaLabel,
 }: {
+  id?: string;
   value: string;
-  onCommit: (value: string) => void;
+  onCommit: (value: string) => unknown;
   min?: bigint;
   max?: bigint;
   disabled?: boolean;
@@ -175,12 +191,14 @@ export function BigNumberField({
   placeholder?: string;
   ariaLabel?: string;
 }) {
-  const [draft, setDraft] = useState(value);
+  const [draft, setDraft] = useState<string | null>(null);
   const draftActive = useRef(false);
 
-  useEffect(() => {
-    setDraft(value);
-  }, [value]);
+  const markDraft = (active: boolean): void => {
+    if (draftActive.current === active) return;
+    draftActive.current = active;
+    useApp.getState().markDraft(active);
+  };
 
   useEffect(() => {
     return () => {
@@ -191,35 +209,35 @@ export function BigNumberField({
     };
   }, []);
 
-  const markDraft = (active: boolean): void => {
-    if (draftActive.current === active) return;
-    draftActive.current = active;
-    useApp.getState().markDraft(active);
-  };
-
   const commit = (): void => {
+    if (!draftActive.current || draft === null) {
+      setDraft(null);
+      return;
+    }
     markDraft(false);
-    const parsed = parseBigNumberDraft(draft);
-    if (parsed === null) {
-      setDraft(value);
-      return;
+    const currentDraft = draft;
+    setDraft(null);
+    const parsed = parseBigNumberDraft(currentDraft);
+    if (parsed === null) return;
+    let currentBig: bigint;
+    try {
+      currentBig = BigInt(value);
+    } catch {
+      currentBig = 0n;
     }
-    const next = clampBigNumberDraft(parsed, BigInt(value), min, max);
-    if (next === null) {
-      setDraft(value);
-      return;
-    }
-    setDraft(next.toString());
-    onCommit(next.toString());
+    const next = clampBigNumberDraft(parsed, currentBig, min, max);
+    if (next === null) return;
+    void onCommit(next.toString());
   };
 
   return (
     <Input
+      id={id}
       type="text"
       inputMode="numeric"
       aria-label={ariaLabel}
       className={cn('numeric h-8 w-28 text-right', className)}
-      value={draft}
+      value={draft ?? value}
       disabled={disabled}
       placeholder={placeholder}
       onChange={(event) => {
@@ -230,8 +248,8 @@ export function BigNumberField({
       onKeyDown={(event) => {
         if (event.key === 'Enter') event.currentTarget.blur();
         if (event.key === 'Escape') {
-          setDraft(value);
           markDraft(false);
+          setDraft(null);
           event.currentTarget.blur();
         }
       }}
@@ -252,23 +270,26 @@ export function SearchField({
 }) {
   return (
     <div className={cn('relative min-w-52 flex-1', className)}>
-      <svg
+      <Search
         aria-hidden
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
         className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-      >
-        <circle cx="11" cy="11" r="7" />
-        <path d="m20 20-3.5-3.5" />
-      </svg>
+      />
       <Input
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder ?? 'Search'}
-        className="h-8 pl-8"
+        className={cn('h-8 pl-8', value && 'pr-7')}
       />
+      {value && (
+        <button
+          type="button"
+          aria-label="Clear search"
+          onClick={() => onChange('')}
+          className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
     </div>
   );
 }

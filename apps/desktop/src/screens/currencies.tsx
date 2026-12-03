@@ -1,31 +1,40 @@
 import { Coins, Crown, Gem, TrendingUp, Wallet } from 'lucide-react';
+import { useMemo } from 'react';
 import { ConfirmButton, EmptyPanel } from '@/components/common';
 import { NumberField } from '@/components/fields';
 import { ItemIcon } from '@/components/item-icon';
 import { PageHeader, Panel } from '@/components/page';
 import { CountPill, InfoNote, StatTile } from '@/components/summary';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { MAX_CURRENCY, currencyLimit } from '@/lib/limits';
 import { formatNumber, itemName, useApp } from '@/lib/store';
 
 export function CurrenciesScreen() {
   const currencies = useApp((state) => state.currencies);
-  const save = useApp((state) => state.save);
+  const hasSave = useApp((state) => state.save !== null);
   const language = useApp((state) => state.settings.language);
-  const pending = useApp((state) => state.pending);
+  const busy = useApp((state) => state.pending !== null);
   const setCurrency = useApp((state) => state.setCurrency);
   const setAllCurrencies = useApp((state) => state.setAllCurrencies);
 
-  if (!save) return null;
+  const { total, largest, canMaxAny } = useMemo(() => {
+    let sum = 0;
+    let best: (typeof currencies)[number] | null = null;
+    let maxable = false;
+    for (const currency of currencies) {
+      sum += currency.amount;
+      if (currency.amount > 0 && (!best || currency.amount > best.amount)) best = currency;
+      const limit = currencyLimit(currency.item.cid);
+      if (limit.observed && currency.amount < limit.max) maxable = true;
+    }
+    return { total: sum, largest: best, canMaxAny: maxable };
+  }, [currencies]);
 
-  const total = currencies.reduce((sum, currency) => sum + currency.amount, 0);
-  const largest = currencies.reduce<(typeof currencies)[number] | null>(
-    (best, currency) => (!best || currency.amount > best.amount ? currency : best),
-    null,
-  );
-  const busy = pending !== null;
-  const observed = currencies.filter((currency) => currencyLimit(currency.item.cid).observed);
-  const canMaxAny = observed.some((currency) => currency.amount < currencyLimit(currency.item.cid).max);
+  if (!hasSave) return null;
 
   return (
     <div className="space-y-5">
@@ -43,7 +52,7 @@ export function CurrenciesScreen() {
             onConfirm={() => void setAllCurrencies()}
           >
             <TrendingUp />
-            Max every balance
+            Max observed balances
           </ConfirmButton>
         }
       />
@@ -60,7 +69,7 @@ export function CurrenciesScreen() {
           icon={<Crown />}
           label="Largest balance"
           value={largest ? itemName(largest.item, language) : '—'}
-          detail={largest ? formatNumber(largest.amount) : 'No rows'}
+          detail={largest ? formatNumber(largest.amount) : currencies.length === 0 ? 'No rows' : 'All balances are 0'}
         />
         <StatTile
           icon={<Gem />}
@@ -80,59 +89,78 @@ export function CurrenciesScreen() {
         <div className="grid gap-3 lg:grid-cols-2">
           {currencies.map((currency) => {
             const limit = currencyLimit(currency.item.cid);
+            const name = itemName(currency.item, language);
+            const inputId = `currency-${currency.item.cid}`;
             return (
-              <div key={currency.item.cid} className="rounded-xl border bg-card/70 p-4 shadow-xs">
-                <div className="flex items-start gap-4">
-                  <ItemIcon item={currency.item} size={56} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="truncate font-heading text-base font-semibold tracking-tight">
-                        {itemName(currency.item, language)}
-                      </h2>
-                      <Badge variant="outline" className="font-mono text-xs">
-                        CID {currency.item.cid}
-                      </Badge>
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {currency.item.grade || 'Currency'} · {currency.item.category}
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <NumberField
-                        value={currency.amount}
-                        onCommit={(amount) => void setCurrency(currency.item.cid, amount)}
-                        max={limit.max}
-                        disabled={busy}
-                        className="h-9 w-40 text-left text-sm"
-                        ariaLabel={`${itemName(currency.item, language)} amount`}
-                      />
-                      {limit.observed ? (
-                        <button
-                          type="button"
-                          className="text-xs text-brand hover:underline disabled:opacity-50"
-                          disabled={busy || currency.amount >= limit.max}
-                          title={
-                            currency.amount >= limit.max ? 'Already at or above the highest seen balance' : undefined
-                          }
-                          onClick={() => void setCurrency(currency.item.cid, limit.max)}
+              <Card key={currency.item.cid} className="gap-0 border bg-card/70 py-0 shadow-xs ring-0">
+                <CardContent className="p-4">
+                  <div className="flex items-start gap-4">
+                    <ItemIcon item={currency.item} size={56} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Label
+                          htmlFor={inputId}
+                          className="truncate font-heading text-base font-semibold tracking-tight"
                         >
-                          Set highest seen
-                        </button>
-                      ) : (
-                        <span
-                          className="text-xs text-muted-foreground"
-                          title="No nonzero balance for this currency exists in the reference save"
-                        >
-                          No observed balance
-                        </span>
-                      )}
+                          {name}
+                        </Label>
+                        <Badge variant="outline" className="font-mono text-xs">
+                          CID {currency.item.cid}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {currency.item.grade || 'Currency'} · {currency.item.category}
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <NumberField
+                          id={inputId}
+                          value={currency.amount}
+                          onCommit={(amount) => setCurrency(currency.item.cid, amount)}
+                          max={limit.max}
+                          disabled={busy}
+                          className="h-9 w-40 text-left text-sm"
+                          ariaLabel={`${name} amount`}
+                        />
+                        {limit.observed ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-flex">
+                                <Button
+                                  variant="link"
+                                  size="xs"
+                                  className="h-auto p-0 text-xs text-brand"
+                                  disabled={busy || currency.amount >= limit.max}
+                                  onClick={() => void setCurrency(currency.item.cid, limit.max)}
+                                >
+                                  Set highest seen
+                                </Button>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {currency.amount >= limit.max
+                                ? 'Already at or above the highest seen balance'
+                                : `Set to ${formatNumber(limit.max)}`}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="text-xs text-muted-foreground">No observed balance</span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              No nonzero balance for this currency exists in the reference save
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="mt-3 flex items-center justify-between border-t pt-2 text-xs text-muted-foreground">
-                  <span className="font-mono">tb_currency · CID {currency.item.cid}</span>
-                  <CountPill>{formatNumber(currency.amount)}</CountPill>
-                </div>
-              </div>
+                  <div className="mt-3 flex items-center justify-between border-t pt-2 text-xs text-muted-foreground">
+                    <span className="font-mono">tb_currency · CID {currency.item.cid}</span>
+                    <CountPill>{formatNumber(currency.amount)}</CountPill>
+                  </div>
+                </CardContent>
+              </Card>
             );
           })}
         </div>
