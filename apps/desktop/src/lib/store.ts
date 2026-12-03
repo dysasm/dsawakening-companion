@@ -170,7 +170,8 @@ export interface AppActions {
   setCurrency(cid: number, amount: number): Promise<void>;
   setAllCurrencies(): Promise<void>;
   setStack(kind: string, id: string, count: number): Promise<void>;
-  addStack(cid: number, count: number): Promise<void>;
+  setStacks(entries: { kind: string; id: string; count: number }[]): Promise<void>;
+  addStacks(entries: { cid: number; count: number }[]): Promise<void>;
   fillStacks(count: number): Promise<void>;
   /** The rewards of every completed quest; read-only. */
   questRewards(): Promise<QuestRewards[]>;
@@ -184,7 +185,7 @@ export interface AppActions {
   setCharacter(cid: number, field: string, value: number): Promise<void>;
   removeCharacter(cid: number): Promise<void>;
   setSkill(cid: number, typeValue: number, level: number): Promise<void>;
-  removeSkill(cid: number, typeValue: number): Promise<void>;
+  maxCharacter(cid: number): Promise<void>;
   setTeamSlot(pageId: number, slot: number, cid: number): Promise<void>;
   setEquipment(dbid: string, field: string, value: number): Promise<void>;
   setEquipmentGem(dbid: string, gemDbid: string): Promise<void>;
@@ -192,10 +193,14 @@ export interface AppActions {
   equipGear(characterCid: number, part: string, dbid: string): Promise<void>;
   setGem(dbid: string, field: string, value: number): Promise<void>;
   setKarma(dbid: string, field: string, value: number): Promise<void>;
+  createKarma(entries: { cid: number; count: number }[]): Promise<void>;
+  createEquipment(entries: { cid: number; count: number }[]): Promise<void>;
+  maxKarma(dbids: string[]): Promise<void>;
+  maxEquipment(dbids: string[]): Promise<void>;
   equipKarma(characterCid: number, dbid: string): Promise<void>;
-  unlockCostume(cid: number): Promise<void>;
+  unlockCostumes(cids: number[]): Promise<void>;
   equipCostume(dbid: string, characterCid: number): Promise<void>;
-  unlockMount(cid: number): Promise<void>;
+  unlockMounts(cids: number[]): Promise<void>;
   equipMount(characterCid: number, dbid: string): Promise<void>;
   setTitle(id: number, unlocked: boolean): Promise<void>;
   unlockAllTitles(): Promise<void>;
@@ -634,7 +639,7 @@ export const useApp = create<Store>((set, get) => {
             await Promise.all([get().loadCharacters(), get().loadTeams()]);
             break;
           case 'equipment':
-            await get().loadEquipment();
+            await Promise.all([get().loadEquipment(), get().ensureCharacters()]);
             break;
           case 'gems':
             await get().loadGems();
@@ -866,16 +871,34 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
-    async addStack(cid, count) {
-      const added = await attempt(
-        'Adding item',
-        () => api.addStack(cid, count),
+    async setStacks(entries) {
+      if (entries.length === 0) return;
+      const updated = await attempt(
+        `Updating ${entries.length} stacks`,
+        () => api.setStacks(entries),
         async () => {
           await get().loadInventory();
           await get().loadOverview();
         },
       );
-      if (added !== null) toast.success('Item added to the inventory.');
+      if (updated !== null) toast.success(`Updated ${entries.length} stack${entries.length === 1 ? '' : 's'}.`);
+    },
+
+    async addStacks(entries) {
+      if (entries.length === 0) return;
+      const label = entries.length === 1 ? 'Adding item' : `Adding ${entries.length} items`;
+      const added = await attempt(
+        label,
+        () => api.addStacks(entries),
+        async () => {
+          await get().loadInventory();
+          await get().loadOverview();
+        },
+      );
+      if (added !== null)
+        toast.success(
+          entries.length === 1 ? 'Item added to the inventory.' : `${entries.length} items added to the inventory.`,
+        );
     },
 
     async questRewards() {
@@ -1003,23 +1026,31 @@ export const useApp = create<Store>((set, get) => {
       if (removed !== null) toast.success('Character removed.');
     },
 
-    async setSkill(cid, typeValue, level) {
-      await attempt(
-        'Updating skill',
-        () => api.setSkill(cid, typeValue, level),
+    async maxCharacter(cid) {
+      const maxed = await attempt(
+        'Maxing out hero',
+        () => api.maxCharacter(cid),
         async () => {
+          await get().loadCharacters();
+          await get().loadOverview();
           await read(
             () => api.skills(cid),
             (skills) => set({ skills }),
           );
         },
       );
+      if (maxed === null) return;
+      if (maxed.skillsRaised === 0) toast.info(`Already at level ${maxed.level} with every skill at its cap.`);
+      else
+        toast.success(
+          `Level ${maxed.level}, ${maxed.skillsRaised} skill${maxed.skillsRaised === 1 ? '' : 's'} raised to the cap.`,
+        );
     },
 
-    async removeSkill(cid, typeValue) {
+    async setSkill(cid, typeValue, level) {
       await attempt(
-        'Removing skill',
-        () => api.removeSkill(cid, typeValue),
+        'Updating skill',
+        () => api.setSkill(cid, typeValue, level),
         async () => {
           await read(
             () => api.skills(cid),
@@ -1089,6 +1120,57 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
+    async createKarma(entries) {
+      if (entries.length === 0) return;
+      const made = await attempt(
+        'Creating karma',
+        () => api.createKarma(entries),
+        async () => {
+          await get().loadKarma();
+        },
+      );
+      if (made) toast.success(`${made} karma added.`);
+    },
+
+    async createEquipment(entries) {
+      if (entries.length === 0) return;
+      const made = await attempt(
+        'Creating equipment',
+        () => api.createEquipment(entries),
+        async () => {
+          await get().loadEquipment();
+        },
+      );
+      if (made)
+        toast.success(`${made} piece${made === 1 ? '' : 's'} of equipment added, with the game's own stat rolls.`);
+    },
+
+    async maxKarma(dbids) {
+      const changed = await attempt(
+        dbids.length === 1 ? 'Maxing out karma' : `Maxing out ${dbids.length} karma`,
+        () => api.maxKarma(dbids),
+        async () => {
+          await Promise.all([get().loadKarma(), refreshHeroes()]);
+        },
+      );
+      if (changed === null) return;
+      if (changed === 0) toast.info('Already at the level cap of the current breakthrough.');
+      else toast.success(`Raised ${changed} karma to the level cap.`);
+    },
+
+    async maxEquipment(dbids) {
+      const changed = await attempt(
+        dbids.length === 1 ? 'Maxing out equipment' : `Maxing out ${dbids.length} pieces`,
+        () => api.maxEquipment(dbids),
+        async () => {
+          await Promise.all([get().loadEquipment(), refreshHeroes()]);
+        },
+      );
+      if (changed === null) return;
+      if (changed === 0) toast.info('Already at the highest enchant.');
+      else toast.success(`Raised ${changed} piece${changed === 1 ? '' : 's'} to the highest enchant.`);
+    },
+
     async equipKarma(characterCid, dbid) {
       await attempt(
         'Equipping karma',
@@ -1099,16 +1181,18 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
-    async unlockCostume(cid) {
+    async unlockCostumes(cids) {
+      if (cids.length === 0) return;
       const added = await attempt(
-        'Unlocking costume',
-        () => api.unlockCostume(cid),
+        cids.length === 1 ? 'Unlocking costume' : `Unlocking ${cids.length} costumes`,
+        () => api.unlockCostumes(cids),
         async () => {
           await get().loadCostumes();
           await get().loadOverview();
         },
       );
-      if (added !== null) toast.success(added ? 'Costume unlocked.' : 'That costume is already owned.');
+      if (added !== null)
+        toast.success(added ? `${added} costume${added === 1 ? '' : 's'} unlocked.` : 'Already owned.');
     },
 
     async equipCostume(dbid, characterCid) {
@@ -1121,16 +1205,18 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
-    async unlockMount(cid) {
+    async unlockMounts(cids) {
+      if (cids.length === 0) return;
       const added = await attempt(
-        'Unlocking familiar',
-        () => api.unlockMount(cid),
+        cids.length === 1 ? 'Unlocking familiar' : `Unlocking ${cids.length} familiars`,
+        () => api.unlockMounts(cids),
         async () => {
           await get().loadMounts();
           await get().loadOverview();
         },
       );
-      if (added !== null) toast.success(added ? 'Familiar unlocked.' : 'That familiar is already owned.');
+      if (added !== null)
+        toast.success(added ? `${added} familiar${added === 1 ? '' : 's'} unlocked.` : 'Already owned.');
     },
 
     async equipMount(characterCid, dbid) {

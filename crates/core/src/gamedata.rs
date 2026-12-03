@@ -422,6 +422,72 @@ fn roll(data: &GameData, roll_cid: i64, points: f64, ratio: f64) -> Option<StatV
     Some(StatValue::new(data, key, value))
 }
 
+/// One stat a roll slot can hold, valued for a given piece and enchant level.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollChoice {
+    pub cid: i64,
+    pub stat: StatValue,
+}
+
+/// The stats each of a piece's roll slots can hold: the main stat, then one
+/// list per sub stat slot the piece has.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollChoices {
+    pub main: Vec<RollChoice>,
+    pub subs: Vec<Vec<RollChoice>>,
+}
+
+/// The rolls of one stat group. A group's rolls are numbered from the group
+/// id with the stat in the last two digits (sub group 50100 holds 50100 to
+/// 50122, main group 5100 holds 5100 to 5109; a superior main group such as
+/// 2311 holds only itself).
+fn group_rolls(data: &GameData, group: i64, points: f64, ratio: f64) -> Vec<RollChoice> {
+    let mut choices: Vec<RollChoice> = data
+        .stat_rolls
+        .keys()
+        .filter_map(|key| key.parse::<i64>().ok())
+        .filter(|cid| cid / 100 == group / 100)
+        .filter_map(|cid| roll(data, cid, points, ratio).map(|stat| RollChoice { cid, stat }))
+        .collect();
+    choices.sort_by_key(|choice| choice.cid);
+    choices
+}
+
+/// A piece's highest enchant level, from its grade, and the EXP that starts
+/// each level: EXP is a running total, so level N starts at `exp[N - 1]`
+/// (a Legendary piece at +15 holds 90,000).
+pub fn enchant_table(data: &GameData, cid: i64) -> Option<(i64, &[i64])> {
+    let piece = data.equipment.get(&cid.to_string())?;
+    let table = data.enchant.get(&piece.grade)?;
+    Some((table.max_enchant, &table.exp))
+}
+
+/// The EXP that starts an enchant level in a grade's table.
+pub fn enchant_start_exp(exp: &[i64], level: i64) -> i64 {
+    if level <= 0 {
+        0
+    } else {
+        exp.get(level as usize - 1).copied().unwrap_or(0)
+    }
+}
+
+pub fn roll_choices(data: &GameData, cid: i64, enchant: i64) -> Option<RollChoices> {
+    let piece = data.equipment.get(&cid.to_string())?;
+    let table = data.enchant.get(&piece.grade)?;
+    let level = enchant.clamp(0, table.ratio.len() as i64 - 1) as usize;
+    let ratio = table.ratio[level];
+    Some(RollChoices {
+        main: group_rolls(data, piece.main.0, piece.main.1, ratio),
+        subs: piece
+            .subs
+            .iter()
+            .map(|&(group, points)| group_rolls(data, group, points, ratio))
+            .collect(),
+    })
+}
+
 pub fn equipment_stats(
     data: &GameData,
     cid: i64,
@@ -924,6 +990,35 @@ mod tests {
         assert_eq!(unlocks, [3, 6, 9]);
         assert!(stats.subs.iter().all(|sub| !sub.active));
         assert_eq!(stats.stars, 3);
+    }
+
+    #[test]
+    fn every_stat_group_offers_its_own_rolls() {
+        let data = data();
+        for (cid, piece) in &data.equipment {
+            let choices = roll_choices(data, cid.parse().unwrap(), 0).unwrap();
+            assert!(
+                !choices.main.is_empty(),
+                "{cid} main group {}",
+                piece.main.0
+            );
+            assert_eq!(choices.subs.len(), piece.subs.len());
+            for (slot, &(group, _)) in choices.subs.iter().zip(&piece.subs) {
+                assert!(!slot.is_empty(), "{cid} sub group {group}");
+                // A slot never offers the same stat twice.
+                let mut keys: Vec<&str> =
+                    slot.iter().map(|choice| choice.stat.key.as_str()).collect();
+                keys.sort_unstable();
+                keys.dedup();
+                assert_eq!(keys.len(), slot.len(), "{cid} sub group {group}");
+            }
+        }
+        // The rolls the item-card test uses sit in their piece's slots.
+        let choices = roll_choices(data, 1370121, 0).unwrap();
+        assert!(choices.main.iter().any(|choice| choice.cid == 3308));
+        for (slot, cid) in choices.subs.iter().zip([32115, 32206, 32322]) {
+            assert!(slot.iter().any(|choice| choice.cid == cid));
+        }
     }
 
     #[test]

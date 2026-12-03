@@ -24,10 +24,15 @@ pub enum Region {
 
 /// The game is now an offline single-player release, and its in-game hero
 /// level cap is 70 (observed 2026-10-26), which matches the Korean live
-/// profile: breakthrough 5, grade 6 and active skills up to 10. A save does
-/// not record its region. A save above these limits stays editable because
-/// every setter keeps `max(limit, current)`.
+/// profile: breakthrough 5 and grade 6. A save does not record its region. A
+/// save above these limits stays editable because every setter keeps
+/// `max(limit, current)`.
 pub const REGION: Region = Region::Korea;
+
+/// Skill levels follow the global content version (M11_2) instead: in the
+/// Steam build an active skill stops at level 7 at breakthrough 3, where the
+/// Korean M11_3 rows would allow 9 (seen in game, 2026-12-03).
+pub const SKILL_REGION: Region = Region::Global;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,6 +256,28 @@ impl Growth {
     }
 
     /// What reaching a corps level hands out.
+    /// Every equipment item the game can create, by CID.
+    pub fn equipment_cids(&self) -> Vec<i64> {
+        let mut cids: Vec<i64> = self
+            .equipment
+            .keys()
+            .filter_map(|key| key.parse().ok())
+            .collect();
+        cids.sort_unstable();
+        cids
+    }
+
+    /// Every karma the game data gives a rarity, by CID.
+    pub fn karma_cids(&self) -> Vec<i64> {
+        let mut cids: Vec<i64> = self
+            .karma_rarity
+            .keys()
+            .filter_map(|key| key.parse().ok())
+            .collect();
+        cids.sort_unstable();
+        cids
+    }
+
     /// The stat groups an equipment item rolls from, when the game creates it.
     pub fn equipment(&self, item: i64) -> Option<&EquipmentStats> {
         self.equipment.get(&item.to_string())

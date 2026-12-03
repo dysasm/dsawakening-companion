@@ -978,14 +978,15 @@ fn karma_start(level: i64) -> i64 {
 #[test]
 fn every_breakthrough_stage_has_its_own_caps() {
     // The editor applies the Korean live limits, which the offline release's
-    // level cap of 70 matches: breakthrough 5, grade 6, active skills to 10.
+    // level cap of 70 matches: breakthrough 5 and grade 6. Skills follow the
+    // global content version, as the Steam build does: active skills stop at 7.
     let cases = [
         (0, 20, 3, 3),
         (1, 30, 5, 5),
         (2, 40, 7, 7),
-        (3, 50, 9, 7),
-        (4, 60, 10, 7),
-        (5, 70, 10, 7),
+        (3, 50, 7, 7),
+        (4, 60, 7, 7),
+        (5, 70, 7, 7),
     ];
     let path = fixture_with_grade("limits-stages", 6);
     let mut session = SaveSession::open(&path).expect("open");
@@ -1975,4 +1976,127 @@ fn a_new_broken_gem_link_blocks_the_write() {
     session.close();
 
     fs::remove_dir_all(path.parent().expect("parent")).expect("cleanup");
+}
+
+#[test]
+fn karma_and_equipment_are_created_levelled_and_maxed() {
+    let path = fixture_with_grade("create-and-max", 6);
+    let mut session = SaveSession::open(&path).expect("open");
+    let mut game = Game::new(&mut session, Catalog::shared());
+
+    // Karma: created as a chest would, set by level, raised to the cap.
+    let before = game.karma().expect("karma").len();
+    assert!(game.create_karma(&[(1_710_501, 0)]).is_err());
+    assert!(game.create_karma(&[(5001, 1)]).is_err(), "not a karma");
+    assert_eq!(
+        game.create_karma(&[(1_710_501, 2)]).expect("create karma"),
+        2
+    );
+    assert_eq!(game.karma().expect("karma").len(), before + 2);
+    game.set_karma(KARMA, "level", 3).expect("karma level");
+    assert_eq!((karma(&game).level, karma(&game).exp), (3, karma_start(3)));
+    assert_eq!(game.max_karma(&[KARMA]).expect("max karma"), 1);
+    let maxed = karma(&game);
+    assert_eq!(
+        (maxed.level, maxed.exp),
+        (maxed.limits.level, maxed.limits.exp)
+    );
+    assert_eq!(game.max_karma(&[KARMA]).expect("max again"), 0);
+
+    // Equipment: a new piece rolls its stats; enchant follows the grade's
+    // table and writes the EXP that starts the level.
+    let helmet = 1_370_121;
+    assert!(
+        game.equipment_catalog()
+            .iter()
+            .any(|item| item.cid == helmet)
+    );
+    assert!(
+        game.create_equipment(&[(5001, 1)]).is_err(),
+        "not creatable"
+    );
+    assert_eq!(
+        game.create_equipment(&[(helmet, 2)]).expect("create gear"),
+        2
+    );
+    let pieces: Vec<_> = game
+        .equipment()
+        .expect("equipment")
+        .into_iter()
+        .filter(|piece| piece.cid == helmet)
+        .collect();
+    assert_eq!(pieces.len(), 2);
+    assert!(
+        pieces
+            .iter()
+            .all(|piece| piece.enchant_level == 0 && piece.main_stat_cid != 0)
+    );
+    let dbid: i64 = pieces[0].dbid.parse().expect("dbid");
+    let piece = |game: &Game<'_>| {
+        game.equipment()
+            .expect("equipment")
+            .into_iter()
+            .find(|piece| piece.dbid == dbid.to_string())
+            .expect("piece")
+    };
+    let (max, exp) =
+        dsa_core::gamedata::enchant_table(dsa_core::gamedata::GameData::shared(), helmet)
+            .expect("enchant table");
+    game.set_equipment(dbid, "enchantLevel", 4)
+        .expect("enchant");
+    assert_eq!((piece(&game).enchant_level, piece(&game).exp), (4, exp[3]));
+    assert!(game.set_equipment(dbid, "enchantLevel", max + 1).is_err());
+    assert_eq!(game.max_equipment(&[dbid]).expect("max gear"), 1);
+    assert_eq!(
+        (piece(&game).enchant_level, piece(&game).exp),
+        (max, dsa_core::gamedata::enchant_start_exp(exp, max))
+    );
+    assert_eq!(game.max_equipment(&[dbid]).expect("max again"), 0);
+}
+
+#[test]
+fn costumes_and_familiars_unlock_in_one_batch() {
+    // The shared fixture's tb_costume is a stub; this test needs the real columns.
+    let path = fixture_from(
+        "unlock-batch",
+        100,
+        1,
+        0,
+        "DROP TABLE tb_costume;
+         CREATE TABLE tb_costume (
+           COSTUME_DBID INTEGER PRIMARY KEY, USER_DBID INTEGER NOT NULL DEFAULT 0,
+           COSTUME_CID INTEGER NOT NULL DEFAULT 0, EQUIP_CHARACTER_CID INTEGER NOT NULL DEFAULT 0,
+           CREATED_DATE INTEGER NOT NULL DEFAULT 0, PARTS_ON INTEGER NOT NULL DEFAULT 0,
+           IS_NEW INTEGER NOT NULL DEFAULT 0
+         );",
+    );
+    let mut session = SaveSession::open(&path).expect("open");
+    let mut game = Game::new(&mut session, Catalog::shared());
+
+    let missing = |entries: Vec<dsa_core::domain::CatalogEntry>| -> Vec<i64> {
+        entries
+            .into_iter()
+            .filter(|entry| !entry.owned)
+            .map(|entry| entry.item.cid)
+            .take(2)
+            .collect()
+    };
+    let costumes = missing(game.costume_catalog().expect("costume catalog"));
+    assert_eq!(costumes.len(), 2);
+    let before = game.costumes().expect("costumes").len();
+    // One CID that is not a costume refuses the whole batch.
+    assert!(game.unlock_costumes(&[costumes[0], 5001]).is_err());
+    assert_eq!(game.costumes().expect("costumes").len(), before);
+    assert_eq!(game.unlock_costumes(&costumes).expect("unlock costumes"), 2);
+    assert_eq!(game.unlock_costumes(&costumes).expect("again"), 0);
+    assert_eq!(game.costumes().expect("costumes").len(), before + 2);
+
+    let mounts = missing(game.mount_catalog().expect("mount catalog"));
+    assert_eq!(mounts.len(), 2);
+    let before = game.mounts().expect("mounts").len();
+    assert!(game.unlock_mounts(&[mounts[0], 5001]).is_err());
+    assert_eq!(game.mounts().expect("mounts").len(), before);
+    assert_eq!(game.unlock_mounts(&mounts).expect("unlock mounts"), 2);
+    assert_eq!(game.unlock_mounts(&mounts).expect("again"), 0);
+    assert_eq!(game.mounts().expect("mounts").len(), before + 2);
 }

@@ -79,7 +79,7 @@ The Overview shows the main quest in progress and what the next promotion waits 
 | 4            | 10                  | 7                    | 7           | 1         |
 | 5            | 10                  | —                    | 7           | 1         |
 
-Active levels 8–10 belong to content version `M11_3`, which only Korea runs. That matches the 19 Feb 2026 Korean patch notes that raised active skills from 7 to 10. Skill type 8 exists in the game data for every hero, but no save in the test set has a type-8 row, so the editor still accepts only 1–7 and 801.
+Active levels 8–10 belong to content version `M11_3`, which only Korea runs. That matches the 19 Feb 2026 Korean patch notes that raised active skills from 7 to 10. The Steam build does not have them: an active skill stops at level 7 at breakthrough 3 (seen in game, 2026-12-03), so the editor takes skill caps from the global column while its level and breakthrough caps stay Korean. Skill type 8 exists in the game data for every hero, but no save in the test set has a type-8 row, so the editor still accepts only 1–7 and 801.
 
 **Region limits** on the live servers (`LIVE` column):
 
@@ -213,7 +213,7 @@ The editor activates warp points, Eona's Legacy and the Tower of Trials, restore
 
 ## What the editor does
 
-- **It applies the Korean limits**: breakthrough 5, hero level 70, grade 6, and active skills up to 10. They match the offline game's level cap of 70. A modded save above them stays editable at its current values, because every setter uses `max(limit, current)`. The profile is one constant, `growth::REGION`.
+- **It applies the Korean limits**: breakthrough 5, hero level 70 and grade 6. They match the offline game's level cap of 70. Skill caps are the exception: they follow the global content version, so active skills stop at 7 as they do in the Steam build (`growth::SKILL_REGION`). A modded save above them stays editable at its current values, because every setter uses `max(limit, current)`. The profile is one constant, `growth::REGION`.
 - **The grade is read-only.** It follows the promotion quests. Lowering it would contradict them, the difficulty columns and any hero ascended past the new limit. The raw browser needs advanced editing to change `ADV_GRADE`. The Overview shows the rank name and how many promotion quests the save records.
 - **EXP follows the level.** Setting a hero's or the corps' level writes the EXP that starts it, and EXP edits stay inside the current level. Karma has no level column, so its EXP is capped at the start of its level cap, from its rarity's table. An unknown karma gets the RARE table, the tightest one.
 - **A breakthrough cannot drop below what the row needs.** A hero at level 35 needs breakthrough 2, so the editor refuses a lower `ASCEND` until the level comes down. Karma uses the level its EXP reaches.

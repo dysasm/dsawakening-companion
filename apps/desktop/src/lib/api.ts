@@ -189,8 +189,42 @@ export async function setStack(kind: string, id: string, count: number): Promise
   await invoke('stack_set', { kind, id, count });
 }
 
-export async function addStack(cid: number, count: number): Promise<void> {
-  await invoke('stack_add', { cid, count });
+export async function karmaCatalog(): Promise<import('./types.ts').Item[]> {
+  return invoke('karma_catalog');
+}
+
+export async function equipmentCatalog(): Promise<import('./types.ts').Item[]> {
+  return invoke('equipment_catalog');
+}
+
+/** Creates new karma, `count` of each CID, in one edit; returns how many. */
+export async function createKarma(entries: { cid: number; count: number }[]): Promise<number> {
+  return invoke('karma_create', { entries });
+}
+
+/** Creates new equipment with the game's own stat rolls, in one edit; returns how many. */
+export async function createEquipment(entries: { cid: number; count: number }[]): Promise<number> {
+  return invoke('equipment_create', { entries });
+}
+
+/** Raises karma to their level cap; returns how many changed. */
+export async function maxKarma(dbids: string[]): Promise<number> {
+  return invoke('karma_max', { dbids });
+}
+
+/** Raises equipment to its grade's highest enchant; returns how many changed. */
+export async function maxEquipment(dbids: string[]): Promise<number> {
+  return invoke('equipment_max', { dbids });
+}
+
+/** Sets several existing stacks in one edit. Ids stay strings: cooked-dish ids exceed 2^53. */
+export async function setStacks(entries: { kind: string; id: string; count: number }[]): Promise<void> {
+  await invoke('stacks_set', { entries });
+}
+
+/** Sets each item's stackable count in one edit, creating missing rows. */
+export async function addStacks(entries: { cid: number; count: number }[]): Promise<void> {
+  await invoke('stack_add', { entries });
 }
 
 export async function stackableCatalog(): Promise<import('./types.ts').Item[]> {
@@ -217,12 +251,13 @@ export async function skills(cid: number): Promise<Skill[]> {
   return invoke<Skill[]>('skills_get', { cid });
 }
 
-export async function setSkill(cid: number, typeValue: number, level: number): Promise<void> {
-  await invoke('skill_set', { cid, typeValue, level });
+/** Raises a hero to its level cap and every skill to its cap at the current breakthrough. */
+export async function maxCharacter(cid: number): Promise<{ level: number; skillsRaised: number }> {
+  return invoke('character_max', { cid });
 }
 
-export async function removeSkill(cid: number, typeValue: number): Promise<void> {
-  await invoke('skill_remove', { cid, typeValue });
+export async function setSkill(cid: number, typeValue: number, level: number): Promise<void> {
+  await invoke('skill_set', { cid, typeValue, level });
 }
 
 export async function teams(): Promise<TeamPage[]> {
@@ -239,6 +274,13 @@ export async function loadout(cid: number): Promise<Loadout> {
 
 export async function equipment(): Promise<Equipment[]> {
   return invoke<Equipment[]>('equipment_get');
+}
+
+export async function equipmentRollChoices(
+  cid: number,
+  enchant: number,
+): Promise<import('./types.ts').RollChoices | null> {
+  return invoke('equipment_roll_choices', { cid, enchant });
 }
 
 export async function setEquipment(dbid: string, field: string, value: number): Promise<void> {
@@ -282,8 +324,9 @@ export async function costumeCatalog(): Promise<CatalogEntry[]> {
   return invoke<CatalogEntry[]>('costume_catalog');
 }
 
-export async function unlockCostume(cid: number): Promise<boolean> {
-  return invoke<boolean>('costume_unlock', { cid });
+/** Unlocks the listed costumes the save lacks, in one edit; returns how many were added. */
+export async function unlockCostumes(cids: number[]): Promise<number> {
+  return invoke<number>('costume_unlock', { cids });
 }
 
 export async function equipCostume(dbid: string, characterCid: number): Promise<void> {
@@ -322,8 +365,9 @@ export async function completeQuest(questId: number): Promise<QuestCompletion> {
   return invoke<QuestCompletion>('quest_complete', { questId });
 }
 
-export async function unlockMount(cid: number): Promise<boolean> {
-  return invoke<boolean>('mount_unlock', { cid });
+/** Unlocks the listed familiars the save lacks, in one edit; returns how many were added. */
+export async function unlockMounts(cids: number[]): Promise<number> {
+  return invoke<number>('mount_unlock', { cids });
 }
 
 export async function equipMount(characterCid: number, dbid: string): Promise<void> {

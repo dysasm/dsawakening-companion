@@ -1,4 +1,5 @@
 import {
+  ChevronsUp,
   Flame,
   Footprints,
   Hand,
@@ -9,6 +10,7 @@ import {
   Plus,
   Search,
   Shirt,
+  Sparkles,
   Star,
   Trash2,
   UserPlus,
@@ -18,7 +20,7 @@ import { type CSSProperties, useMemo, useState } from 'react';
 import skillDiscCircle from '@/assets/skill-disc-circle.webp';
 import skillDiscDiamond from '@/assets/skill-disc-diamond.webp';
 import { ConfirmButton, EmptyPanel } from '@/components/common';
-import { NumberField, SearchField } from '@/components/fields';
+import { NumberField, SearchField, StepperField } from '@/components/fields';
 import { GradeStars, RichText } from '@/components/game-text';
 import { ItemIcon } from '@/components/item-icon';
 import { PageHeader } from '@/components/page';
@@ -264,19 +266,22 @@ function HeroDetail({ character, language, busy }: { character: Character; langu
             />
           </div>
         </div>
-        <ConfirmButton
-          title={`Remove ${name}?`}
-          description="Deletes the hero's row, their skills, their team placements and their equipment links. A hero in the active team must be moved off it first; other team pages compact forward. Before saving, Discard changes undoes this along with every other unsaved edit."
-          confirmLabel="Remove hero"
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          className="text-muted-foreground hover:text-destructive"
-          onConfirm={() => void removeCharacter(character.cid)}
-        >
-          <Trash2 />
-          Remove
-        </ConfirmButton>
+        <div className="flex flex-col items-end gap-1.5">
+          <HeroGrowthActions character={character} busy={busy} />
+          <ConfirmButton
+            title={`Remove ${name}?`}
+            description="Deletes the hero's row, their skills, their team placements and their equipment links. A hero in the active team must be moved off it first; other team pages compact forward. Before saving, Discard changes undoes this along with every other unsaved edit."
+            confirmLabel="Remove hero"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            className="text-muted-foreground hover:text-destructive"
+            onConfirm={() => void removeCharacter(character.cid)}
+          >
+            <Trash2 />
+            Remove
+          </ConfirmButton>
+        </div>
       </header>
 
       <div role="tablist" aria-label="Hero" className="flex gap-6 border-b px-6">
@@ -424,15 +429,64 @@ function HeroAwaken({ character, language }: { character: Character; language: s
   );
 }
 
+/**
+ * Break through one stage, and max the hero out at the current one. The
+ * Mercenary Corps grade decides how far a hero may break through; the editor
+ * leaves the grade to the promotion quests.
+ */
+function HeroGrowthActions({ character, busy }: { character: Character; busy: boolean }) {
+  const setCharacter = useApp((state) => state.setCharacter);
+  const maxCharacter = useApp((state) => state.maxCharacter);
+  const limits = character.limits;
+  const next = character.ascend + 1;
+  const canBreak = next <= limits.ascend;
+  const breakTitle = canBreak
+    ? `Breakthrough ${next}: level cap ${20 + 10 * next}, higher skill caps`
+    : character.ascend >= limits.maxStage
+      ? 'Every breakthrough is done'
+      : `The Mercenary Corps grade unlocks breakthroughs up to ${limits.ascend}; promoting the corps (its exam quests) opens breakthrough ${next}`;
+  return (
+    <div className="flex gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={busy || !canBreak}
+        title={breakTitle}
+        onClick={() => void setCharacter(character.cid, 'ascend', next)}
+      >
+        <ChevronsUp />
+        Break through
+      </Button>
+      <Button
+        size="sm"
+        disabled={busy}
+        title={`Level ${limits.level} and every skill to its cap at breakthrough ${limits.stage}`}
+        onClick={() => void maxCharacter(character.cid)}
+      >
+        <Sparkles />
+        Max out
+      </Button>
+    </div>
+  );
+}
+
 function HeroInformation({ character, busy, language }: { character: Character; busy: boolean; language: string }) {
   const setCharacter = useApp((state) => state.setCharacter);
   const limits = character.limits;
   const change = (field: string) => (value: number) => void setCharacter(character.cid, field, value);
-  const rows: Array<{ label: string; field: string; value: number; min?: number; max: number; note?: string }> = [
-    { label: 'Level', field: 'level', value: character.level, min: 1, max: limits.level },
+  const rows: Array<{
+    label: string;
+    field: string;
+    value: number;
+    min?: number;
+    max: number;
+    note?: string;
+    step?: boolean;
+  }> = [
+    { label: 'Level', field: 'level', value: character.level, min: 1, max: limits.level, step: true },
     { label: 'EXP', field: 'exp', value: character.exp, min: limits.expMin, max: limits.exp, note: 'running total' },
-    { label: 'Breakthrough', field: 'ascend', value: character.ascend, max: limits.ascend },
-    { label: 'Transcend', field: 'transcend', value: character.transcend, max: limits.transcend },
+    { label: 'Breakthrough', field: 'ascend', value: character.ascend, max: limits.ascend, step: true },
+    { label: 'Transcend', field: 'transcend', value: character.transcend, max: limits.transcend, step: true },
     { label: 'Transcend total', field: 'transcendTotal', value: character.transcendTotal, max: MAX_TRANSCEND_TOTAL },
     { label: 'HP', field: 'hp', value: character.hp, max: MAX_CHARACTER_HP, note: 'current health' },
     { label: 'Soldier grade', field: 'soldierGrade', value: character.soldierGrade, max: MAX_SOLDIER_GRADE },
@@ -459,15 +513,27 @@ function HeroInformation({ character, busy, language }: { character: Character; 
               <span className="text-xs text-muted-foreground tabular-nums">
                 {row.min === undefined ? `max ${top}` : `${formatNumber(row.min)}–${top}`}
               </span>
-              <NumberField
-                value={row.value}
-                onCommit={change(row.field)}
-                min={row.min}
-                max={row.max}
-                disabled={busy}
-                ariaLabel={row.label}
-                className="h-8 w-32 border-transparent bg-transparent text-base font-medium shadow-none hover:border-input focus-visible:border-ring dark:bg-transparent"
-              />
+              {row.step ? (
+                <StepperField
+                  value={row.value}
+                  onCommit={change(row.field)}
+                  min={row.min}
+                  max={Math.max(row.max, row.value)}
+                  disabled={busy}
+                  ariaLabel={row.label}
+                  className="w-32 justify-end"
+                />
+              ) : (
+                <NumberField
+                  value={row.value}
+                  onCommit={change(row.field)}
+                  min={row.min}
+                  max={row.max}
+                  disabled={busy}
+                  ariaLabel={row.label}
+                  className="h-8 w-32 border-transparent bg-transparent text-base font-medium shadow-none hover:border-input focus-visible:border-ring dark:bg-transparent"
+                />
+              )}
             </div>
           );
         })}
@@ -677,7 +743,6 @@ function SkillDetail({
   busy: boolean;
 }) {
   const setSkill = useApp((state) => state.setSkill);
-  const removeSkill = useApp((state) => state.removeSkill);
   const max = skillLimit(character.limits, skill.typeValue);
   const name = skillName(skill, language);
   const description = language === 'fr' ? skill.info?.descFr : skill.info?.descEn;
@@ -726,6 +791,44 @@ function SkillDetail({
           </div>
           <h3 className="font-heading text-lg font-semibold">{name}</h3>
         </div>
+        {/* The level controls sit under the name, above anything whose height
+            changes with the level, so repeated clicks land on the same button. */}
+        <div className="w-full border-y py-3">
+          {!skill.editable ? (
+            <p className="text-xs text-muted-foreground">
+              The game keeps no save row for this slot. It is always at level {skill.level}.
+            </p>
+          ) : skill.saved ? (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <StepperField
+                value={skill.level}
+                onCommit={(level) => void setSkill(character.cid, skill.typeValue, level)}
+                max={Math.max(max, skill.level)}
+                disabled={busy}
+                ariaLabel={`${name} level`}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy || skill.level >= max}
+                title={`Level ${max}, the cap at breakthrough ${character.limits.stage}`}
+                onClick={() => void setSkill(character.cid, skill.typeValue, max)}
+              >
+                Max {max}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || max < 1}
+              onClick={() => void setSkill(character.cid, skill.typeValue, 1)}
+            >
+              <Plus />
+              Add at level 1
+            </Button>
+          )}
+        </div>
         {skill.lines.length > 0 ? (
           <div className="w-full space-y-1.5 text-left text-sm">
             {skill.lines.map((line) => (
@@ -747,45 +850,6 @@ function SkillDetail({
           description && <p className="text-sm text-muted-foreground">{description}</p>
         )}
         {skill.next && <SkillCostView cost={skill.next} language={language} />}
-        <div className="mt-1 w-full border-t pt-4">
-          {!skill.editable ? (
-            <p className="text-xs text-muted-foreground">
-              The game keeps no save row for this slot. It is always at level {skill.level}.
-            </p>
-          ) : skill.saved ? (
-            <div className="flex items-center justify-center gap-2">
-              <NumberField
-                value={skill.level}
-                onCommit={(level) => void setSkill(character.cid, skill.typeValue, level)}
-                max={max}
-                disabled={busy}
-                ariaLabel={`${name} level`}
-                className="h-8 w-20"
-              />
-              <span className="text-xs text-muted-foreground tabular-nums">max {max}</span>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                title="Remove this skill's save row"
-                disabled={busy}
-                onClick={() => void removeSkill(character.cid, skill.typeValue)}
-              >
-                <Trash2 />
-                <span className="sr-only">Remove skill row</span>
-              </Button>
-            </div>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy || max < 1}
-              onClick={() => void setSkill(character.cid, skill.typeValue, 1)}
-            >
-              <Plus />
-              Add at level 1
-            </Button>
-          )}
-        </div>
       </div>
     </aside>
   );

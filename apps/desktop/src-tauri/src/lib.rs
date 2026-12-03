@@ -15,7 +15,7 @@ use dsa_core::domain::{
 use dsa_core::raw::{RawPage, RawTable, RawValue};
 use dsa_core::world::{LootDrawView, PlaceKind, QuestEntry, WorldProgress, WorldView};
 use dsa_core::{Catalog, Error, SaveSession, SlotInfo, WriteReport};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -411,9 +411,33 @@ fn stack_set(
     game(&state, |game| game.set_stack(&kind, id, count))
 }
 
+#[derive(Debug, Deserialize)]
+struct StackCount {
+    kind: String,
+    id: String,
+    count: i64,
+}
+
+/// Sets several stacks in one edit, so one undo puts them all back.
 #[tauri::command]
-fn stack_add(state: State<'_, AppState>, cid: i64, count: i64) -> CommandResult<()> {
-    game(&state, |game| game.add_stackable(cid, count))
+fn stacks_set(state: State<'_, AppState>, entries: Vec<StackCount>) -> CommandResult<()> {
+    let entries = entries
+        .into_iter()
+        .map(|entry| Ok((entry.kind, instance_id(&entry.id, "stack id")?, entry.count)))
+        .collect::<CommandResult<Vec<_>>>()?;
+    game(&state, |game| game.set_stacks(&entries))
+}
+
+#[derive(Debug, Deserialize)]
+struct StackEntry {
+    cid: i64,
+    count: i64,
+}
+
+#[tauri::command]
+fn stack_add(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<()> {
+    let entries = entry_pairs(entries);
+    game(&state, |game| game.add_stackables(&entries))
 }
 
 #[tauri::command]
@@ -485,6 +509,14 @@ fn character_set(
 }
 
 #[tauri::command]
+fn character_max(
+    state: State<'_, AppState>,
+    cid: i64,
+) -> CommandResult<dsa_core::domain::MaxedHero> {
+    game(&state, |game| game.max_character(cid))
+}
+
+#[tauri::command]
 fn character_remove(state: State<'_, AppState>, cid: i64) -> CommandResult<()> {
     game(&state, |game| game.remove_character(cid))
 }
@@ -502,11 +534,6 @@ fn skill_set(
     level: i64,
 ) -> CommandResult<()> {
     game(&state, |game| game.set_skill(cid, type_value, level))
-}
-
-#[tauri::command]
-fn skill_remove(state: State<'_, AppState>, cid: i64, type_value: i64) -> CommandResult<()> {
-    game(&state, |game| game.remove_skill(cid, type_value))
 }
 
 #[tauri::command]
@@ -532,6 +559,12 @@ fn loadout_get(state: State<'_, AppState>, cid: i64) -> CommandResult<Loadout> {
 #[tauri::command]
 fn equipment_get(state: State<'_, AppState>) -> CommandResult<Vec<Equipment>> {
     game(&state, |game| game.equipment())
+}
+
+/// The named stats each roll slot of an equipment item can hold.
+#[tauri::command]
+fn equipment_roll_choices(cid: i64, enchant: i64) -> Option<dsa_core::gamedata::RollChoices> {
+    dsa_core::gamedata::roll_choices(dsa_core::gamedata::GameData::shared(), cid, enchant)
 }
 
 #[tauri::command]
@@ -606,6 +639,53 @@ fn karma_equip(state: State<'_, AppState>, character_cid: i64, dbid: String) -> 
 }
 
 #[tauri::command]
+fn karma_catalog(state: State<'_, AppState>) -> CommandResult<Vec<dsa_core::Item>> {
+    game(&state, |game| Ok(game.karma_catalog()))
+}
+
+#[tauri::command]
+fn equipment_catalog(state: State<'_, AppState>) -> CommandResult<Vec<dsa_core::Item>> {
+    game(&state, |game| Ok(game.equipment_catalog()))
+}
+
+fn entry_pairs(entries: Vec<StackEntry>) -> Vec<(i64, i64)> {
+    entries
+        .into_iter()
+        .map(|entry| (entry.cid, entry.count))
+        .collect()
+}
+
+fn instance_ids(dbids: &[String], what: &str) -> CommandResult<Vec<i64>> {
+    dbids.iter().map(|dbid| instance_id(dbid, what)).collect()
+}
+
+/// Creates new karma, `count` of each CID, in one edit.
+#[tauri::command]
+fn karma_create(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<i64> {
+    let entries = entry_pairs(entries);
+    game(&state, |game| game.create_karma(&entries))
+}
+
+/// Creates new equipment, `count` of each CID, in one edit.
+#[tauri::command]
+fn equipment_create(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<i64> {
+    let entries = entry_pairs(entries);
+    game(&state, |game| game.create_equipment(&entries))
+}
+
+#[tauri::command]
+fn karma_max(state: State<'_, AppState>, dbids: Vec<String>) -> CommandResult<i64> {
+    let dbids = instance_ids(&dbids, "karma id")?;
+    game(&state, |game| game.max_karma(&dbids))
+}
+
+#[tauri::command]
+fn equipment_max(state: State<'_, AppState>, dbids: Vec<String>) -> CommandResult<i64> {
+    let dbids = instance_ids(&dbids, "equipment id")?;
+    game(&state, |game| game.max_equipment(&dbids))
+}
+
+#[tauri::command]
 fn costumes_get(state: State<'_, AppState>) -> CommandResult<Vec<Costume>> {
     game(&state, |game| game.costumes())
 }
@@ -616,8 +696,8 @@ fn costume_catalog(state: State<'_, AppState>) -> CommandResult<Vec<CatalogEntry
 }
 
 #[tauri::command]
-fn costume_unlock(state: State<'_, AppState>, cid: i64) -> CommandResult<bool> {
-    game(&state, |game| game.unlock_costume(cid))
+fn costume_unlock(state: State<'_, AppState>, cids: Vec<i64>) -> CommandResult<i64> {
+    game(&state, |game| game.unlock_costumes(&cids))
 }
 
 #[tauri::command]
@@ -641,8 +721,8 @@ fn mount_catalog(state: State<'_, AppState>) -> CommandResult<Vec<CatalogEntry>>
 }
 
 #[tauri::command]
-fn mount_unlock(state: State<'_, AppState>, cid: i64) -> CommandResult<bool> {
-    game(&state, |game| game.unlock_mount(cid))
+fn mount_unlock(state: State<'_, AppState>, cids: Vec<i64>) -> CommandResult<i64> {
+    game(&state, |game| game.unlock_mounts(&cids))
 }
 
 #[tauri::command]
@@ -802,6 +882,7 @@ pub fn run() {
             inventory_get,
             stack_set,
             stack_add,
+            stacks_set,
             quest_rewards_get,
             quest_rewards_grant,
             quests_in_progress_get,
@@ -812,15 +893,16 @@ pub fn run() {
             stacks_fill,
             characters_get,
             character_set,
+            character_max,
             character_remove,
             skills_get,
             skill_set,
-            skill_remove,
             teams_get,
             team_slot_set,
             loadout_get,
             equipment_get,
             equipment_set,
+            equipment_roll_choices,
             equipment_gem_set,
             equipment_equip,
             gems_get,
@@ -828,6 +910,12 @@ pub fn run() {
             karma_get,
             karma_set,
             karma_equip,
+            karma_catalog,
+            karma_create,
+            karma_max,
+            equipment_catalog,
+            equipment_create,
+            equipment_max,
             costumes_get,
             costume_catalog,
             costume_unlock,

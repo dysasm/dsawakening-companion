@@ -102,6 +102,46 @@ fn every_mutation_survives_a_write() {
                 .expect("added stack");
             assert_eq!(added.count, 5);
 
+            // Batches: one bad entry refuses the whole batch, a good one
+            // lands whole.
+            let count_of = |game: &dsa_core::domain::Game<'_>, cid: i64| {
+                game.inventory()
+                    .expect("inventory")
+                    .into_iter()
+                    .find(|stack| stack.kind == "stackable" && stack.id == cid.to_string())
+                    .map(|stack| stack.count)
+            };
+            let batch_cid = game
+                .stackable_catalog()
+                .into_iter()
+                .find(|item| !owned.contains(&item.cid) && item.cid != missing_stack.cid)
+                .expect("a second missing stackable")
+                .cid;
+            assert!(
+                game.add_stackables(&[(batch_cid, 3), (missing_stack.cid, -1)])
+                    .is_err()
+            );
+            assert_eq!(count_of(&game, batch_cid), None);
+            game.add_stackables(&[(batch_cid, 3), (missing_stack.cid, 9)])
+                .expect("add stackables");
+            assert_eq!(count_of(&game, batch_cid), Some(3));
+            assert_eq!(count_of(&game, missing_stack.cid), Some(9));
+            assert!(
+                game.set_stacks(&[
+                    ("stackable".into(), batch_cid, 4),
+                    ("stackable".into(), missing_stack.cid, -1),
+                ])
+                .is_err()
+            );
+            assert_eq!(count_of(&game, batch_cid), Some(3));
+            game.set_stacks(&[
+                ("stackable".into(), batch_cid, 4),
+                ("stackable".into(), missing_stack.cid, 5),
+            ])
+            .expect("set stacks");
+            assert_eq!(count_of(&game, batch_cid), Some(4));
+            assert_eq!(count_of(&game, missing_stack.cid), Some(5));
+
             // Characters: stats, skills, team and the shop-only recruit guard.
             let characters = game.characters().expect("characters");
             character_a = characters[0].cid;
@@ -162,6 +202,40 @@ fn every_mutation_survives_a_write() {
                     .any(|skill| skill.type_value == 3 && skill.level == limits.skill_low)
             );
             game.remove_skill(first, 3).expect("skill remove");
+
+            // Max out: a hero no other check touches reaches its level cap
+            // and every saved skill slot's cap, and a second call has nothing
+            // left to raise.
+            if let Some(third) = characters.get(2) {
+                let maxed = game.max_character(third.cid).expect("max character");
+                let after = game
+                    .characters()
+                    .expect("characters")
+                    .into_iter()
+                    .find(|character| character.cid == third.cid)
+                    .expect("character");
+                assert_eq!(maxed.level, after.level);
+                assert_eq!(after.level, after.limits.level.max(third.level));
+                for skill in game.skills(third.cid).expect("skills") {
+                    if !skill.editable {
+                        continue;
+                    }
+                    let cap = match skill.type_value {
+                        801 => after.limits.skill_special,
+                        5..=7 => after.limits.skill_mid,
+                        _ => after.limits.skill_low,
+                    };
+                    if cap > 0 {
+                        assert!(
+                            skill.saved && skill.level >= cap,
+                            "skill {}",
+                            skill.type_value
+                        );
+                    }
+                }
+                let again = game.max_character(third.cid).expect("max again");
+                assert_eq!(again.skills_raised, 0);
+            }
             let team = game
                 .teams()
                 .expect("teams")
