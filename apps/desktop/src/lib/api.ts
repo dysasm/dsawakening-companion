@@ -189,8 +189,14 @@ export async function setStack(kind: string, id: string, count: number): Promise
   await invoke('stack_set', { kind, id, count });
 }
 
-export async function addStack(cid: number, count: number): Promise<void> {
-  await invoke('stack_add', { cid, count });
+/** Sets several existing stacks in one edit. Ids stay strings: cooked-dish ids exceed 2^53. */
+export async function setStacks(entries: { kind: string; id: string; count: number }[]): Promise<void> {
+  await invoke('stacks_set', { entries });
+}
+
+/** Sets each item's stackable count in one edit, creating missing rows. */
+export async function addStacks(entries: { cid: number; count: number }[]): Promise<void> {
+  await invoke('stack_add', { entries });
 }
 
 export async function stackableCatalog(): Promise<import('./types.ts').Item[]> {
@@ -239,6 +245,13 @@ export async function loadout(cid: number): Promise<Loadout> {
 
 export async function equipment(): Promise<Equipment[]> {
   return invoke<Equipment[]>('equipment_get');
+}
+
+export async function equipmentRollChoices(
+  cid: number,
+  enchant: number,
+): Promise<import('./types.ts').RollChoices | null> {
+  return invoke('equipment_roll_choices', { cid, enchant });
 }
 
 export async function setEquipment(dbid: string, field: string, value: number): Promise<void> {

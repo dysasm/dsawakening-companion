@@ -431,6 +431,18 @@ export interface Loadout {
   vehicle: LoadoutEntry | null;
 }
 
+/** One stat a roll slot can hold, valued at the piece's enchant level. */
+export interface RollChoice {
+  cid: number;
+  stat: StatValue;
+}
+
+/** The stats each roll slot of a piece can hold: the main stat, then one list per sub stat slot. */
+export interface RollChoices {
+  main: RollChoice[];
+  subs: RollChoice[][];
+}
+
 export interface Equipment {
   dbid: string;
   item: Item;

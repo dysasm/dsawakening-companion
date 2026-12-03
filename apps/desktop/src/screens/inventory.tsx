@@ -1,5 +1,5 @@
-import { Backpack, PackagePlus, Wand2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Backpack, Check, PackagePlus, Wand2, X } from 'lucide-react';
+import { type MouseEvent, useMemo, useState } from 'react';
 import { ConfirmButton, EmptyPanel } from '@/components/common';
 import { NumberField, SearchField } from '@/components/fields';
 import { GradeStars, RichText } from '@/components/game-text';
@@ -38,13 +38,18 @@ export function InventoryScreen() {
   const showUnknown = useApp((state) => state.settings.showUnknown);
   const pending = useApp((state) => state.pending);
   const setStack = useApp((state) => state.setStack);
-  const addStack = useApp((state) => state.addStack);
+  const setStacks = useApp((state) => state.setStacks);
+  const addStacks = useApp((state) => state.addStacks);
   const fillStacks = useApp((state) => state.fillStacks);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<Kind>('all');
   const [sort, setSort] = useState<Sort>('name');
   const [addOpen, setAddOpen] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  // Ctrl/Cmd-click toggles a tile into the selection, Shift-click selects the
+  // range from the last clicked tile; with more than one, the bulk panel shows.
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
   const gameUi = useGameUi((state) => state.ui);
   // The game's tabs, in its order, that hold something in this save.
   const tabs = (gameUi?.tabs ?? []).filter((tab) => inventory.some((stack) => stack.card.tab === tab.key));
@@ -77,11 +82,40 @@ export function InventoryScreen() {
   ).length;
   const busy = pending !== null;
   const owned = useMemo(() => new Map(inventory.map((stack) => [stack.item.cid, stack.count])), [inventory]);
+  const pickedStacks = inventory.filter((stack) => picked.has(stackKey(stack)));
   const selected =
     rows.find((stack) => `${stack.kind}:${stack.id}` === selectedKey) ??
     inventory.find((stack) => `${stack.kind}:${stack.id}` === selectedKey) ??
     rows[0] ??
     null;
+  const pickTile = (key: string, event: MouseEvent) => {
+    const additive = event.ctrlKey || event.metaKey;
+    const start = anchor ?? (selected ? stackKey(selected) : null);
+    if (event.shiftKey && start !== null) {
+      const keys = rows.map(stackKey);
+      const from = keys.indexOf(start);
+      const to = keys.indexOf(key);
+      if (from !== -1 && to !== -1) {
+        const range = keys.slice(Math.min(from, to), Math.max(from, to) + 1);
+        setPicked((current) => new Set([...(additive ? current : []), ...range]));
+        setSelectedKey(key);
+        return;
+      }
+    }
+    if (additive) {
+      setPicked((current) => {
+        // The first Ctrl-click keeps the tile already on show.
+        const next = new Set(current.size === 0 && selected ? [stackKey(selected)] : current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    } else {
+      setPicked(new Set([key]));
+    }
+    setSelectedKey(key);
+    setAnchor(key);
+  };
 
   if (!save) return null;
 
@@ -128,6 +162,15 @@ export function InventoryScreen() {
             </Button>
           ))}
         </div>
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={rows.length === 0}
+          onClick={() => setPicked(new Set(rows.map(stackKey)))}
+          title="Select every tile shown; Ctrl-click or Shift-click tiles to pick several"
+        >
+          Select all shown
+        </Button>
         <select
           value={sort}
           onChange={(event) => setSort(event.target.value as Sort)}
@@ -161,17 +204,18 @@ export function InventoryScreen() {
       ) : (
         <div className="grid h-[calc(100svh-15rem)] min-h-[480px] grid-cols-[minmax(0,1fr)_300px] overflow-hidden rounded-xl border bg-card/40">
           <div className="scroll-thin min-h-0 overflow-y-auto p-4">
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2.5">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] gap-2.5 select-none">
               {rows.map((stack) => {
-                const key = `${stack.kind}:${stack.id}`;
-                const active = selected !== null && key === `${selected.kind}:${selected.id}`;
+                const key = stackKey(stack);
+                const active =
+                  pickedStacks.length > 1 ? picked.has(key) : selected !== null && key === stackKey(selected);
                 return (
                   <button
                     key={key}
                     type="button"
                     aria-pressed={active}
                     title={itemName(stack.item, language)}
-                    onClick={() => setSelectedKey(key)}
+                    onClick={(event) => pickTile(key, event)}
                     // The game's own grade tile, with the count bar laid over its
                     // foot as in the game's inventory.
                     style={{ backgroundImage: `url(${gradeTile(stack.item.grade)})` }}
@@ -201,7 +245,15 @@ export function InventoryScreen() {
               })}
             </div>
           </div>
-          {selected ? (
+          {pickedStacks.length > 1 ? (
+            <BulkStackPanel
+              stacks={pickedStacks}
+              language={language}
+              busy={busy}
+              onApply={(entries) => void setStacks(entries)}
+              onClear={() => setPicked(new Set(selected ? [stackKey(selected)] : []))}
+            />
+          ) : selected ? (
             <StackDetail
               key={`${selected.kind}:${selected.id}`}
               stack={selected}
@@ -222,12 +274,118 @@ export function InventoryScreen() {
         owned={owned}
         language={language}
         busy={busy}
-        onAdd={(cid, count) => {
-          void addStack(cid, count);
+        onAdd={(entries) => {
+          void addStacks(entries);
           setAddOpen(false);
         }}
       />
     </div>
+  );
+}
+
+function stackKey(stack: Stack): string {
+  return `${stack.kind}:${stack.id}`;
+}
+
+/** The highest count the editor will set: the observed limit, or more if the save already holds more. */
+function stackLimit(stack: Stack): number {
+  return Math.max(stack.kind === 'cook' ? MAX_DISH : MAX_STACK, stack.count);
+}
+
+/** Whether Max and Fill may raise this stack; progress items keep what the game wrote. */
+function stackMaxable(stack: Stack): boolean {
+  return stack.kind === 'cook' || isFillableStackKind(stack.item.kind);
+}
+
+function BulkStackPanel({
+  stacks,
+  language,
+  busy,
+  onApply,
+  onClear,
+}: {
+  stacks: Stack[];
+  language: string;
+  busy: boolean;
+  onApply: (entries: { kind: string; id: string; count: number }[]) => void;
+  onClear: () => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const parsed = Number(draft.replaceAll(',', '').trim());
+  const valid = draft.trim() !== '' && Number.isInteger(parsed) && parsed >= 0;
+  const capped = valid ? stacks.filter((stack) => parsed > stackLimit(stack)).length : 0;
+  const maxable = stacks.filter(stackMaxable);
+  const entry = (stack: Stack, count: number) => ({ kind: stack.kind, id: stack.id, count });
+  return (
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5">
+      <div className="flex items-baseline justify-between">
+        <h2 className="text-lg font-semibold tracking-tight">{stacks.length} items selected</h2>
+        <Button size="xs" variant="ghost" onClick={onClear}>
+          Clear
+        </Button>
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="bulk-count" className="text-sm font-medium">
+          Set every count to
+        </Label>
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!valid || busy) return;
+            onApply(stacks.map((stack) => entry(stack, Math.min(parsed, stackLimit(stack)))));
+          }}
+        >
+          <Input
+            id="bulk-count"
+            value={draft}
+            inputMode="numeric"
+            placeholder="Count"
+            aria-invalid={draft.trim() !== '' && !valid}
+            className="numeric h-9 flex-1 text-right text-base"
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <Button type="submit" disabled={busy || !valid}>
+            Set
+          </Button>
+        </form>
+        {capped > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {capped} of them stop at their own maximum ({formatNumber(MAX_STACK)} for materials,{' '}
+            {formatNumber(MAX_DISH)} for dishes).
+          </p>
+        )}
+        <Button
+          variant="outline"
+          className="w-full"
+          disabled={busy || maxable.every((stack) => stack.count >= stackLimit(stack))}
+          onClick={() => onApply(maxable.map((stack) => entry(stack, stackLimit(stack))))}
+        >
+          Max each
+        </Button>
+        {maxable.length < stacks.length && (
+          <p className="text-xs text-muted-foreground">
+            Max each skips {stacks.length - maxable.length} quest, map, achievement or master-soul item
+            {stacks.length - maxable.length === 1 ? '' : 's'}.
+          </p>
+        )}
+      </div>
+
+      <ul className="space-y-1">
+        {stacks.map((stack) => (
+          <li key={stackKey(stack)} className="flex items-center gap-2 text-sm">
+            <ItemIcon item={stack.item} size={24} />
+            <span className="min-w-0 flex-1 truncate">{itemName(stack.item, language)}</span>
+            <span className="text-xs text-muted-foreground tabular-nums">{formatNumber(stack.count)}</span>
+          </li>
+        ))}
+      </ul>
+
+      <p className="mt-auto text-xs text-muted-foreground">
+        Ctrl-click a tile to add or remove it, Shift-click to select a range. The change is one undo step.
+      </p>
+    </aside>
   );
 }
 
@@ -245,7 +403,7 @@ function StackDetail({
   const limit = stack.kind === 'cook' ? MAX_DISH : MAX_STACK;
   // Fill is the authority on what is safe to raise. A cooked dish has its own
   // limit and is always safe to Max.
-  const showMax = stack.kind === 'cook' || isFillableStackKind(stack.item.kind);
+  const showMax = stackMaxable(stack);
   const name = itemName(stack.item, language);
   const gameUi = useGameUi((state) => state.ui);
   return (
@@ -337,7 +495,8 @@ function StackDetail({
           ? `A dish is one tb_cook_item row whose count grows; the game creates the row when you cook. Dishes stop at ${formatNumber(MAX_DISH)}.`
           : showMax
             ? 'A material lives in tb_stackable_item, keyed by CID. Fill and Max raise it to the highest stack the reference save holds.'
-            : 'Quest, map, achievement and master-soul items are progress data; Fill leaves them alone.'}
+            : 'Quest, map, achievement and master-soul items are progress data; Fill leaves them alone.'}{' '}
+        Ctrl-click or Shift-click tiles to edit several at once.
       </p>
     </aside>
   );
@@ -358,18 +517,19 @@ function AddStackDialog({
   owned: Map<number, number>;
   language: string;
   busy: boolean;
-  onAdd: (cid: number, count: number) => void;
+  onAdd: (entries: { cid: number; count: number }[]) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<Item | null>(null);
-  const [count, setCount] = useState('1');
+  // The picked items in the order they were picked, each with its count as typed.
+  const [picked, setPicked] = useState<{ item: Item; count: string }[]>([]);
+  const [anchor, setAnchor] = useState<number | null>(null);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
       setQuery('');
-      setSelected(null);
-      setCount('1');
+      setPicked([]);
+      setAnchor(null);
     }
   }
 
@@ -385,38 +545,83 @@ function AddStackDialog({
     })
     .slice(0, 120);
 
-  const parsed = Number(count.replaceAll(',', '')) || 0;
+  const toggle = (item: Item) =>
+    setPicked((current) =>
+      current.some((entry) => entry.item.cid === item.cid)
+        ? current.filter((entry) => entry.item.cid !== item.cid)
+        : [...current, { item, count: '1' }],
+    );
+  // Shift-click adds every item between the last clicked one and this one.
+  const pick = (item: Item, event: MouseEvent) => {
+    const from = anchor === null ? -1 : results.findIndex((result) => result.cid === anchor);
+    const to = results.findIndex((result) => result.cid === item.cid);
+    setAnchor(item.cid);
+    if (!event.shiftKey || from === -1) {
+      toggle(item);
+      return;
+    }
+    const range = results.slice(Math.min(from, to), Math.max(from, to) + 1);
+    setPicked((current) => [
+      ...current,
+      ...range
+        .filter((result) => !current.some((entry) => entry.item.cid === result.cid))
+        .map((result) => ({ item: result, count: '1' })),
+    ]);
+  };
+  const setCount = (cid: number, count: string) =>
+    setPicked((current) => current.map((entry) => (entry.item.cid === cid ? { ...entry, count } : entry)));
+  const setAll = (count: string) => setPicked((current) => current.map((entry) => ({ ...entry, count })));
+
+  const limitFor = (cid: number) => Math.max(MAX_STACK, owned.get(cid) ?? 0);
+  const entries = picked.map((entry) => ({
+    cid: entry.item.cid,
+    count: Number(entry.count.replaceAll(',', '').trim()),
+  }));
+  const invalid = new Set(
+    entries
+      .filter((entry) => !Number.isInteger(entry.count) || entry.count < 0 || entry.count > limitFor(entry.cid))
+      .map((entry) => entry.cid),
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Add a stackable item</DialogTitle>
+          <DialogTitle>Add stackable items</DialogTitle>
           <DialogDescription>
-            Pick any catalog item that the game stores in the stackable inventory. If the save already has it, the count
-            is replaced.
+            Click items to pick several (Shift-click picks a range), set each count, then add them in one go. If the
+            save already has an item, its count is replaced.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <SearchField value={query} onChange={setQuery} placeholder="Search the stackable catalog" />
-          <div className="scroll-thin max-h-72 overflow-y-auto rounded-lg border">
+          <div className="scroll-thin max-h-64 overflow-y-auto rounded-lg border">
             {results.length === 0 ? (
               <p className="p-6 text-center text-xs text-muted-foreground">No stackable item matches that search.</p>
             ) : (
               <div className="divide-y">
                 {results.map((item) => {
                   const current = owned.get(item.cid);
-                  const active = selected?.cid === item.cid;
+                  const active = picked.some((entry) => entry.item.cid === item.cid);
                   return (
                     <button
                       key={item.cid}
                       type="button"
-                      onClick={() => setSelected(item)}
+                      aria-pressed={active}
+                      onClick={(event) => pick(item, event)}
                       className={cn(
                         'flex w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-accent/60',
                         active && 'bg-accent',
                       )}
                     >
+                      <span
+                        className={cn(
+                          'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input',
+                          active && 'border-brand bg-brand text-white',
+                        )}
+                      >
+                        {active && <Check className="size-3" />}
+                      </span>
                       <ItemIcon item={item} size={32} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">{itemName(item, language)}</div>
@@ -436,24 +641,47 @@ function AddStackDialog({
               </div>
             )}
           </div>
-          {selected && (
-            <div className="flex items-center gap-3 rounded-lg border bg-muted/20 p-3">
-              <ItemIcon item={selected} size={40} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">{itemName(selected, language)}</div>
-                <div className="text-xs text-muted-foreground">CID {selected.cid}</div>
+          {picked.length > 0 && (
+            <div className="rounded-lg border bg-muted/20">
+              <div className="flex items-center gap-2 border-b px-3 py-2 text-xs">
+                <span className="font-medium">{picked.length} selected</span>
+                <span className="ml-auto text-muted-foreground">Set all to</span>
+                <Button size="xs" variant="outline" onClick={() => setAll('1')}>
+                  1
+                </Button>
+                <Button size="xs" variant="outline" onClick={() => setAll(String(MAX_STACK))}>
+                  {formatNumber(MAX_STACK)}
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => setPicked([])}>
+                  Clear
+                </Button>
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="add-count" className="text-xs text-muted-foreground">
-                  Count
-                </Label>
-                <Input
-                  id="add-count"
-                  value={count}
-                  inputMode="numeric"
-                  className="numeric h-8 w-28 text-right"
-                  onChange={(event) => setCount(event.target.value)}
-                />
+              <div className="scroll-thin max-h-48 divide-y overflow-y-auto">
+                {picked.map((entry) => (
+                  <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
+                    <ItemIcon item={entry.item} size={28} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm">{itemName(entry.item, language)}</div>
+                      <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
+                    </div>
+                    <Input
+                      value={entry.count}
+                      inputMode="numeric"
+                      aria-label={`${itemName(entry.item, language)} count`}
+                      aria-invalid={invalid.has(entry.item.cid)}
+                      className="numeric h-8 w-28 text-right"
+                      onChange={(event) => setCount(entry.item.cid, event.target.value)}
+                    />
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Remove ${itemName(entry.item, language)}`}
+                      onClick={() => toggle(entry.item)}
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -462,12 +690,9 @@ function AddStackDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            disabled={busy || !selected || parsed < 0 || parsed > MAX_STACK}
-            onClick={() => selected && onAdd(selected.cid, parsed)}
-          >
+          <Button disabled={busy || picked.length === 0 || invalid.size > 0} onClick={() => onAdd(entries)}>
             {busy ? <Spinner /> : <PackagePlus />}
-            Add item
+            {picked.length > 1 ? `Add ${picked.length} items` : 'Add item'}
           </Button>
         </DialogFooter>
       </DialogContent>

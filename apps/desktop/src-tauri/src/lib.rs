@@ -15,7 +15,7 @@ use dsa_core::domain::{
 use dsa_core::raw::{RawPage, RawTable, RawValue};
 use dsa_core::world::{LootDrawView, PlaceKind, QuestEntry, WorldProgress, WorldView};
 use dsa_core::{Catalog, Error, SaveSession, SlotInfo, WriteReport};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -411,9 +411,36 @@ fn stack_set(
     game(&state, |game| game.set_stack(&kind, id, count))
 }
 
+#[derive(Debug, Deserialize)]
+struct StackCount {
+    kind: String,
+    id: String,
+    count: i64,
+}
+
+/// Sets several stacks in one edit, so one undo puts them all back.
 #[tauri::command]
-fn stack_add(state: State<'_, AppState>, cid: i64, count: i64) -> CommandResult<()> {
-    game(&state, |game| game.add_stackable(cid, count))
+fn stacks_set(state: State<'_, AppState>, entries: Vec<StackCount>) -> CommandResult<()> {
+    let entries = entries
+        .into_iter()
+        .map(|entry| Ok((entry.kind, instance_id(&entry.id, "stack id")?, entry.count)))
+        .collect::<CommandResult<Vec<_>>>()?;
+    game(&state, |game| game.set_stacks(&entries))
+}
+
+#[derive(Debug, Deserialize)]
+struct StackEntry {
+    cid: i64,
+    count: i64,
+}
+
+#[tauri::command]
+fn stack_add(state: State<'_, AppState>, entries: Vec<StackEntry>) -> CommandResult<()> {
+    let entries: Vec<(i64, i64)> = entries
+        .into_iter()
+        .map(|entry| (entry.cid, entry.count))
+        .collect();
+    game(&state, |game| game.add_stackables(&entries))
 }
 
 #[tauri::command]
@@ -532,6 +559,12 @@ fn loadout_get(state: State<'_, AppState>, cid: i64) -> CommandResult<Loadout> {
 #[tauri::command]
 fn equipment_get(state: State<'_, AppState>) -> CommandResult<Vec<Equipment>> {
     game(&state, |game| game.equipment())
+}
+
+/// The named stats each roll slot of an equipment item can hold.
+#[tauri::command]
+fn equipment_roll_choices(cid: i64, enchant: i64) -> Option<dsa_core::gamedata::RollChoices> {
+    dsa_core::gamedata::roll_choices(dsa_core::gamedata::GameData::shared(), cid, enchant)
 }
 
 #[tauri::command]
@@ -802,6 +835,7 @@ pub fn run() {
             inventory_get,
             stack_set,
             stack_add,
+            stacks_set,
             quest_rewards_get,
             quest_rewards_grant,
             quests_in_progress_get,
@@ -821,6 +855,7 @@ pub fn run() {
             loadout_get,
             equipment_get,
             equipment_set,
+            equipment_roll_choices,
             equipment_gem_set,
             equipment_equip,
             gems_get,

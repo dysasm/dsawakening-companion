@@ -170,7 +170,8 @@ export interface AppActions {
   setCurrency(cid: number, amount: number): Promise<void>;
   setAllCurrencies(): Promise<void>;
   setStack(kind: string, id: string, count: number): Promise<void>;
-  addStack(cid: number, count: number): Promise<void>;
+  setStacks(entries: { kind: string; id: string; count: number }[]): Promise<void>;
+  addStacks(entries: { cid: number; count: number }[]): Promise<void>;
   fillStacks(count: number): Promise<void>;
   /** The rewards of every completed quest; read-only. */
   questRewards(): Promise<QuestRewards[]>;
@@ -866,16 +867,34 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
-    async addStack(cid, count) {
-      const added = await attempt(
-        'Adding item',
-        () => api.addStack(cid, count),
+    async setStacks(entries) {
+      if (entries.length === 0) return;
+      const updated = await attempt(
+        `Updating ${entries.length} stacks`,
+        () => api.setStacks(entries),
         async () => {
           await get().loadInventory();
           await get().loadOverview();
         },
       );
-      if (added !== null) toast.success('Item added to the inventory.');
+      if (updated !== null) toast.success(`Updated ${entries.length} stack${entries.length === 1 ? '' : 's'}.`);
+    },
+
+    async addStacks(entries) {
+      if (entries.length === 0) return;
+      const label = entries.length === 1 ? 'Adding item' : `Adding ${entries.length} items`;
+      const added = await attempt(
+        label,
+        () => api.addStacks(entries),
+        async () => {
+          await get().loadInventory();
+          await get().loadOverview();
+        },
+      );
+      if (added !== null)
+        toast.success(
+          entries.length === 1 ? 'Item added to the inventory.' : `${entries.length} items added to the inventory.`,
+        );
     },
 
     async questRewards() {

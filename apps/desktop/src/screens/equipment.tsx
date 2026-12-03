@@ -1,5 +1,5 @@
 import { Gem, Lock, Settings2, Sparkles, Sword, Swords } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EmptyPanel } from '@/components/common';
 import { BigNumberField, NumberField, SearchField } from '@/components/fields';
 import { GradeStars } from '@/components/game-text';
@@ -18,10 +18,11 @@ import {
 } from '@/components/ui/dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { equipmentRollChoices } from '@/lib/api';
 import { formatStatValue, gameText, statName, uiText, useGameUi } from '@/lib/game';
 import { MAX_ENCHANT, MAX_EQUIP_EXP, MAX_STAT } from '@/lib/limits';
 import { formatNumber, itemName, useApp } from '@/lib/store';
-import type { Equipment } from '@/lib/types';
+import type { Equipment, RollChoice, RollChoices } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 type Filter = 'all' | 'locked' | 'stats';
@@ -277,10 +278,9 @@ export function EquipmentScreen() {
 
       <div className="grid gap-2 md:grid-cols-2">
         <InfoNote>
-          <span className="font-medium text-foreground">Stat CIDs are raw.</span> The save stores a stat type and value
-          packed into an identifier, for example main <span className="font-mono">5000 + type × 100 + value</span> and
-          sub <span className="font-mono">50000 + …</span>. The editor can change both numbers but cannot name the stat
-          type, so compare with an item you already own before writing.
+          <span className="font-medium text-foreground">Stat rolls come from the game's tables.</span> Each slot of a
+          piece draws from its own table, so the same stat has a different CID in each slot. The stat editor lists every
+          stat a slot can hold, named and valued at the piece's enchant level; the raw CIDs stay available under it.
         </InfoNote>
         <InfoNote tone="warning">
           Changing a stat CID to a combination the game does not understand can make the item render with no stats. Keep
@@ -293,6 +293,7 @@ export function EquipmentScreen() {
         open={target !== null}
         onOpenChange={(open) => !open && setStatsDbid(null)}
         busy={busy}
+        language={language}
         onChange={(field, value) => {
           if (!target) return;
           if (field === 'gemDbid' && typeof value === 'string') {
@@ -306,19 +307,117 @@ export function EquipmentScreen() {
   );
 }
 
+// The order and grouping of stats in a slot's list, so that stats of a kind
+// (every "… Additional Attack Power", say) sit together.
+const STAT_GROUPS: [string, string[]][] = [
+  ['Core', ['Attack', 'Attack_Per', 'Defence', 'Defence_Per', 'MAXHP', 'MAXHP_Per']],
+  ['Critical', ['Critical_Per', 'CriticalDmg_Per', 'CriticalResist_Per', 'CriticalDefence_Per']],
+  ['Penetration', ['Defence_Penetrate', 'Defence_Negation_Per']],
+  [
+    'Additional attack power',
+    [
+      'All_Add_Attack',
+      'All_Add_Attack_Per',
+      'Stun_Add_Attack',
+      'Down_Add_Attack',
+      'Air_Add_Attack',
+      'Break_Add_Attack',
+      'Bleed_Add_Attack',
+      'Fire_Add_Attack',
+      'Ice_Add_Attack',
+      'Shock_Add_Attack',
+      'Poison_Add_Attack',
+    ],
+  ],
+];
+
+function groupChoices(choices: RollChoice[]): [string, RollChoice[]][] {
+  const known = new Set(STAT_GROUPS.flatMap(([, keys]) => keys));
+  const groups: [string, RollChoice[]][] = STAT_GROUPS.map(([label, keys]) => [
+    label,
+    keys.flatMap((key) => choices.filter((choice) => choice.stat.key === key)),
+  ]);
+  groups.push(['Other', choices.filter((choice) => !known.has(choice.stat.key))]);
+  return groups.filter(([, members]) => members.length > 0);
+}
+
+function useRollChoices(piece: Equipment | null): RollChoices | null {
+  const [choices, setChoices] = useState<{ key: string; value: RollChoices | null } | null>(null);
+  const key = piece ? `${piece.cid}:${piece.enchantLevel}` : null;
+  useEffect(() => {
+    if (!piece) return;
+    let live = true;
+    equipmentRollChoices(piece.cid, piece.enchantLevel)
+      .then((value) => live && setChoices({ key: `${piece.cid}:${piece.enchantLevel}`, value }))
+      .catch(() => live && setChoices({ key: `${piece.cid}:${piece.enchantLevel}`, value: null }));
+    return () => {
+      live = false;
+    };
+  }, [piece]);
+  return choices && choices.key === key ? choices.value : null;
+}
+
+function RollSelect({
+  label,
+  hint,
+  choices,
+  value,
+  busy,
+  language,
+  note,
+  onCommit,
+}: {
+  label: string;
+  hint: string;
+  choices: RollChoice[];
+  value: number;
+  busy: boolean;
+  language: string;
+  note?: string;
+  onCommit: (cid: number) => void;
+}) {
+  const listed = choices.some((choice) => choice.cid === value);
+  return (
+    <FieldRow label={label} hint={hint}>
+      <select
+        value={value}
+        disabled={busy}
+        aria-label={label}
+        onChange={(event) => onCommit(Number(event.target.value))}
+        className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm shadow-xs dark:bg-input/30"
+      >
+        {!listed && <option value={value}>{value === 0 ? 'None' : `CID ${value} (not in this slot's table)`}</option>}
+        {groupChoices(choices).map(([group, members]) => (
+          <optgroup key={group} label={group}>
+            {members.map((choice) => (
+              <option key={choice.cid} value={choice.cid}>
+                {statName(choice.stat, language)} +{formatStatValue(choice.stat.value, choice.stat.percent)}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      {note && <p className="mt-1 text-xs text-muted-foreground">{note}</p>}
+    </FieldRow>
+  );
+}
+
 function StatDialog({
   piece,
   open,
   onOpenChange,
   busy,
+  language,
   onChange,
 }: {
   piece: Equipment | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   busy: boolean;
+  language: string;
   onChange: (field: string, value: number | string) => void;
 }) {
+  const choices = useRollChoices(open ? piece : null);
   if (!piece) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -327,83 +426,139 @@ function StatDialog({
     );
   }
 
+  // The stat each sub slot holds now, to point out a stat chosen twice.
+  const subKey = (index: number) =>
+    choices?.subs[index]?.find((choice) => choice.cid === piece.subStatCids[index])?.stat.key ?? null;
+  // Sub stats open every few enchant levels; stats.subs skips empty slots.
+  const unlockAt: (number | null)[] = [];
+  {
+    let next = 0;
+    for (const cid of piece.subStatCids) unlockAt.push(cid ? (piece.stats?.subs[next++]?.unlockAt ?? null) : null);
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Stat rolls · {piece.item.nameEn}</DialogTitle>
+          <DialogTitle>Stat rolls · {itemName(piece.item, language)}</DialogTitle>
           <DialogDescription>
-            Raw values from tb_equipment. The socketed gem instance id is also editable here.
+            Each slot lists the stats the game's table allows for it, with the value at +{piece.enchantLevel}. A change
+            is written as soon as you pick it.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <FieldRow label="Main stat CID" hint="MAIN_STAT_CID">
-            <NumberField
+        {choices === null ? (
+          <div className="flex justify-center p-6">
+            <Spinner />
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <RollSelect
+              label="Main stat"
+              hint="MAIN_STAT_CID"
+              choices={choices.main}
               value={piece.mainStatCid}
-              onCommit={(value) => onChange('mainStatCid', value)}
-              max={MAX_STAT}
-              disabled={busy}
-              className="w-full text-left"
+              busy={busy}
+              language={language}
+              onCommit={(cid) => onChange('mainStatCid', cid)}
             />
-          </FieldRow>
-          <FieldRow label="Socketed gem DBID" hint="GEM_DBID · 0 = empty">
-            <BigNumberField
-              value={piece.gemDbid}
-              onCommit={(value) => onChange('gemDbid', value)}
-              disabled={busy}
-              className="w-full text-left"
-            />
-          </FieldRow>
-          {[0, 1, 2, 3, 4].map((index) => (
-            <FieldRow key={index} label={`Sub stat ${index + 1} CID`} hint={`SUB_STAT_CID${index + 1}`}>
+            <FieldRow label="Socketed gem DBID" hint="GEM_DBID · 0 = empty">
+              <BigNumberField
+                value={piece.gemDbid}
+                onCommit={(value) => onChange('gemDbid', value)}
+                disabled={busy}
+                className="w-full text-left"
+              />
+            </FieldRow>
+            {choices.subs.map((slot, index) => {
+              const key = subKey(index);
+              const twin =
+                key === null ? -1 : choices.subs.findIndex((_, other) => other !== index && subKey(other) === key);
+              const opens = unlockAt[index] ?? null;
+              const notes = [
+                opens !== null && opens > piece.enchantLevel ? `Opens at +${opens}.` : '',
+                twin !== -1 ? `Same stat as sub stat ${twin + 1}.` : '',
+              ].filter(Boolean);
+              return (
+                <RollSelect
+                  // biome-ignore lint/suspicious/noArrayIndexKey: slots are fixed positions
+                  key={index}
+                  label={`Sub stat ${index + 1}`}
+                  hint={`SUB_STAT_CID${index + 1}`}
+                  choices={slot}
+                  value={piece.subStatCids[index] ?? 0}
+                  busy={busy}
+                  language={language}
+                  note={notes.join(' ') || undefined}
+                  onCommit={(cid) => onChange(`subStatCid${index + 1}`, cid)}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        <details className="rounded-lg border bg-muted/20 p-3 text-sm">
+          <summary className="cursor-pointer text-xs font-medium">Raw CIDs and values</summary>
+          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+            <FieldRow label="Main stat CID" hint="MAIN_STAT_CID">
               <NumberField
-                value={piece.subStatCids[index] ?? 0}
-                onCommit={(value) => onChange(`subStatCid${index + 1}`, value)}
+                value={piece.mainStatCid}
+                onCommit={(value) => onChange('mainStatCid', value)}
                 max={MAX_STAT}
                 disabled={busy}
                 className="w-full text-left"
               />
             </FieldRow>
-          ))}
-        </div>
-
-        <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-          <div className="flex items-center gap-2 text-xs font-medium">
-            <Gem className="size-3.5 text-brand" />
-            Rolled values
-            <Badge variant="outline" className="text-xs">
-              {piece.hasStatValues ? 'editable' : 'columns missing'}
-            </Badge>
-          </div>
-          {piece.hasStatValues ? (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <FieldRow label="Main value">
+            {[0, 1, 2, 3, 4].map((index) => (
+              <FieldRow key={index} label={`Sub stat ${index + 1} CID`} hint={`SUB_STAT_CID${index + 1}`}>
                 <NumberField
-                  value={piece.mainStatValue}
-                  onCommit={(value) => onChange('mainStatValue', value)}
+                  value={piece.subStatCids[index] ?? 0}
+                  onCommit={(value) => onChange(`subStatCid${index + 1}`, value)}
                   max={MAX_STAT}
                   disabled={busy}
                   className="w-full text-left"
                 />
               </FieldRow>
-              {[0, 1, 2, 3, 4].map((index) => (
-                <FieldRow key={index} label={`Sub value ${index + 1}`}>
+            ))}
+          </div>
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-medium">
+              <Gem className="size-3.5 text-brand" />
+              Rolled values
+              <Badge variant="outline" className="text-xs">
+                {piece.hasStatValues ? 'editable' : 'not stored'}
+              </Badge>
+            </div>
+            {piece.hasStatValues ? (
+              <div className="grid gap-3 sm:grid-cols-3">
+                <FieldRow label="Main value">
                   <NumberField
-                    value={piece.subStatValues[index] ?? 0}
-                    onCommit={(value) => onChange(`subStatValue${index + 1}`, value)}
+                    value={piece.mainStatValue}
+                    onCommit={(value) => onChange('mainStatValue', value)}
                     max={MAX_STAT}
                     disabled={busy}
                     className="w-full text-left"
                   />
                 </FieldRow>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              This save's tb_equipment has no MAIN_STAT_VALUE or SUB_STAT_VALUE columns, so only the CIDs can be edited.
-            </p>
-          )}
-        </div>
+                {[0, 1, 2, 3, 4].map((index) => (
+                  <FieldRow key={index} label={`Sub value ${index + 1}`}>
+                    <NumberField
+                      value={piece.subStatValues[index] ?? 0}
+                      onCommit={(value) => onChange(`subStatValue${index + 1}`, value)}
+                      max={MAX_STAT}
+                      disabled={busy}
+                      className="w-full text-left"
+                    />
+                  </FieldRow>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                This save keeps no rolled values: the game works each stat out from its CID, the piece and the enchant
+                level, which is what the lists above show.
+              </p>
+            )}
+          </div>
+        </details>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

@@ -1144,6 +1144,27 @@ impl<'a> Game<'a> {
     }
 
     pub fn set_stack(&mut self, kind: &str, id: i64, count: i64) -> Result<()> {
+        self.write_stack(kind, id, count)?;
+        self.touch();
+        Ok(())
+    }
+
+    /// Set several existing stacks, given as `(kind, id, count)`, in one
+    /// transaction: if any of them is refused, none of them changes.
+    pub fn set_stacks(&mut self, entries: &[(String, i64, i64)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        for (kind, id, count) in entries {
+            self.write_stack(kind, *id, *count)?;
+        }
+        transaction.commit()?;
+        self.touch();
+        Ok(())
+    }
+
+    fn write_stack(&self, kind: &str, id: i64, count: i64) -> Result<()> {
         let current = match kind {
             "stackable" => self.current_i64(
                 "SELECT STACK_CNT FROM tb_stackable_item WHERE USER_DBID=? AND ITEM_CID=?",
@@ -1177,34 +1198,51 @@ impl<'a> Game<'a> {
         if changed != 1 {
             return Err(Error::invalid("that stack is not present in this save"));
         }
-        self.touch();
         Ok(())
     }
 
     pub fn add_stackable(&mut self, cid: i64, count: i64) -> Result<()> {
-        let item = self.catalog.lookup(cid);
-        if !item.is_stackable() {
-            return Err(Error::invalid(
-                "that item is not stored in the stackable inventory",
-            ));
+        self.add_stackables(&[(cid, count)])
+    }
+
+    /// Set the count of each `(cid, count)` pair, creating the rows that are
+    /// missing. Every pair is checked before anything is written, and the
+    /// writes share one transaction, so a batch lands whole or not at all.
+    pub fn add_stackables(&mut self, entries: &[(i64, i64)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
         }
-        let current = self
-            .current_i64(
-                "SELECT STACK_CNT FROM tb_stackable_item WHERE USER_DBID=? AND ITEM_CID=?",
-                params![self.user_id, cid],
-            )?
-            .unwrap_or(0);
-        let max = MAX_STACK.max(current);
-        if !(0..=max).contains(&count) {
-            return Err(Error::invalid(format!(
-                "stack count must be between 0 and {max}"
-            )));
+        for &(cid, count) in entries {
+            let item = self.catalog.lookup(cid);
+            if !item.is_stackable() {
+                return Err(Error::invalid(format!(
+                    "item {cid} is not stored in the stackable inventory"
+                )));
+            }
+            let current = self
+                .current_i64(
+                    "SELECT STACK_CNT FROM tb_stackable_item WHERE USER_DBID=? AND ITEM_CID=?",
+                    params![self.user_id, cid],
+                )?
+                .unwrap_or(0);
+            let max = MAX_STACK.max(current);
+            if !(0..=max).contains(&count) {
+                return Err(Error::invalid(format!(
+                    "stack count for item {cid} must be between 0 and {max}"
+                )));
+            }
         }
-        self.conn().execute(
-            "INSERT INTO tb_stackable_item (USER_DBID, ITEM_CID, STACK_CNT) VALUES (?,?,?)
-             ON CONFLICT(USER_DBID, ITEM_CID) DO UPDATE SET STACK_CNT=excluded.STACK_CNT",
-            params![self.user_id, cid, count],
-        )?;
+        let transaction = self.conn().unchecked_transaction()?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO tb_stackable_item (USER_DBID, ITEM_CID, STACK_CNT) VALUES (?,?,?)
+                 ON CONFLICT(USER_DBID, ITEM_CID) DO UPDATE SET STACK_CNT=excluded.STACK_CNT",
+            )?;
+            for &(cid, count) in entries {
+                statement.execute(params![self.user_id, cid, count])?;
+            }
+        }
+        transaction.commit()?;
         self.touch();
         Ok(())
     }
