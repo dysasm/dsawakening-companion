@@ -27,7 +27,7 @@ export const PICTURES: Array<[name: string, section: Section]> = [
 
 export function pictures(theme: 'light' | 'dark'): void {
   test.skipIf(!import.meta.env.DSA_README_IMAGES)(`README pictures, ${theme}`, async () => {
-    const { useApp } = await startApp({ theme, clean: true });
+    const { useApp } = await startApp({ theme, clean: true, realVersion: true });
     await viewport(1440, 900);
     const shoot = async (name: string) => {
       await settle();

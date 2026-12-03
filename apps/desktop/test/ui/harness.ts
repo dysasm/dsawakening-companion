@@ -13,6 +13,11 @@ export interface StartOptions {
   theme?: Settings['theme'];
   /** Hide the synthetic save's deliberate consistency problems (for README pictures). */
   clean?: boolean;
+  /**
+   * Show the real app version. Screenshot tests leave this off: they show
+   * 0.0.0, so a version bump changes none of their pixels.
+   */
+  realVersion?: boolean;
 }
 
 /** Console errors and warnings, page errors and unhandled rejections seen so far. */
@@ -51,6 +56,7 @@ export async function startApp({
   language = 'en',
   theme = 'dark',
   clean = false,
+  realVersion = false,
 }: StartOptions = {}) {
   watchConsole();
   // Tests compare positions and pixels; nothing may still be moving.
@@ -66,6 +72,7 @@ export async function startApp({
   const response = await fetch('/__preview/fixture.json?name=synthetic');
   if (!response.ok) throw new Error(`the synthetic save's recording did not load (${response.status})`);
   const fixture: Fixture = await response.json();
+  if (!realVersion) (fixture.app_info as { version: string }).version = '0.0.0';
   if (clean) {
     const current = fixture.save_current as { consistency?: Record<string, unknown[]> };
     if (current.consistency) {
