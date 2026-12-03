@@ -321,7 +321,7 @@ function BulkStackPanel({
   const maxable = stacks.filter(stackMaxable);
   const entry = (stack: Stack, count: number) => ({ kind: stack.kind, id: stack.id, count });
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5">
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 *:shrink-0">
       <div className="flex items-baseline justify-between">
         <h2 className="text-lg font-semibold tracking-tight">{stacks.length} items selected</h2>
         <Button size="xs" variant="ghost" onClick={onClear}>
@@ -411,7 +411,7 @@ function StackDetail({
   const name = itemName(stack.item, language);
   const gameUi = useGameUi((state) => state.ui);
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5">
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 *:shrink-0">
       <div className="flex flex-col gap-3">
         {/* The game's item card header: the grade's own artwork, name on the
             left and the icon on the right. */}

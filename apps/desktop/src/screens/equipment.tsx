@@ -255,7 +255,7 @@ function BulkGearPanel({
 }) {
   const below = pieces.filter((piece) => piece.enchantLevel < maxEnchant(piece)).length;
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5">
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 *:shrink-0">
       <div className="flex items-baseline justify-between">
         <h2 className="text-lg font-semibold tracking-tight">{pieces.length} pieces selected</h2>
         <Button size="xs" variant="ghost" onClick={onClear}>
@@ -328,7 +328,7 @@ function GearDetail({
   const change = (field: string) => (value: number) => void setEquipment(piece.dbid, field, value);
 
   return (
-    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5">
+    <aside className="scroll-thin flex min-h-0 flex-col gap-5 overflow-y-auto border-l p-5 *:shrink-0">
       <div
         className="relative flex aspect-[460/200] items-center overflow-hidden rounded-lg bg-cover bg-center p-3"
         style={{ backgroundImage: `url(${gradeCard(piece.item.grade)})` }}
