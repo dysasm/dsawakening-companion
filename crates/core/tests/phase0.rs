@@ -978,14 +978,15 @@ fn karma_start(level: i64) -> i64 {
 #[test]
 fn every_breakthrough_stage_has_its_own_caps() {
     // The editor applies the Korean live limits, which the offline release's
-    // level cap of 70 matches: breakthrough 5, grade 6, active skills to 10.
+    // level cap of 70 matches: breakthrough 5 and grade 6. Skills follow the
+    // global content version, as the Steam build does: active skills stop at 7.
     let cases = [
         (0, 20, 3, 3),
         (1, 30, 5, 5),
         (2, 40, 7, 7),
-        (3, 50, 9, 7),
-        (4, 60, 10, 7),
-        (5, 70, 10, 7),
+        (3, 50, 7, 7),
+        (4, 60, 7, 7),
+        (5, 70, 7, 7),
     ];
     let path = fixture_with_grade("limits-stages", 6);
     let mut session = SaveSession::open(&path).expect("open");

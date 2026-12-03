@@ -13,7 +13,7 @@ use crate::gamedata::{
     self, AwakenStep, CoreStats, EquipmentStats, GameData, HeroInput, HeroStats, IconRef, ItemCard,
     SetView, Text, TraitInfo, WornKarma, WornPiece,
 };
-use crate::growth::{self, Growth, REGION};
+use crate::growth::{self, Growth, REGION, SKILL_REGION};
 use crate::save::SaveSession;
 
 // Hero, karma and Mercenary Corps growth follows the game's own tables in
@@ -1692,7 +1692,7 @@ impl<'a> Game<'a> {
             )?
             .unwrap_or(0);
         let max = Growth::shared()
-            .skill_cap(type_value, stage, REGION)
+            .skill_cap(type_value, stage, SKILL_REGION)
             .unwrap_or(0)
             .max(current);
         if !(0..=max).contains(&level) {
@@ -1722,7 +1722,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|skill| skill.editable)
             .filter_map(|skill| {
-                let cap = growth.skill_cap(skill.type_value, limits.stage, REGION)?;
+                let cap = growth.skill_cap(skill.type_value, limits.stage, SKILL_REGION)?;
                 (cap > 0 && (!skill.saved || skill.level < cap)).then_some((skill.type_value, cap))
             })
             .collect();
@@ -3182,7 +3182,11 @@ fn hero_limits(level: i64, exp: i64, ascend: i64, grade: i64) -> GrowthLimits {
     let stage = ascend.clamp(0, unlocked);
     let cap = growth.level_cap(stage);
     let (low, high) = growth::exp_range(growth.hero_exp(), level, cap).unwrap_or((exp, exp));
-    let skill = |type_value| growth.skill_cap(type_value, stage, REGION).unwrap_or(0);
+    let skill = |type_value| {
+        growth
+            .skill_cap(type_value, stage, SKILL_REGION)
+            .unwrap_or(0)
+    };
     GrowthLimits {
         stage,
         ascend: unlocked,
@@ -3624,6 +3628,12 @@ impl Game<'_> {
     /// What raising a hero's skill to `level` costs, from `PCSkillGrowthData`,
     /// with how much of each the save holds.
     fn skill_cost(&self, cid: i64, type_value: i64, level: i64) -> Result<Option<SkillCost>> {
+        // A level the game's content version does not have at any
+        // breakthrough (active 8–10 in the Steam build) costs nothing to show.
+        let top = Growth::shared().skill_cap(type_value, i64::MAX, SKILL_REGION);
+        if top.is_some_and(|top| level > top) {
+            return Ok(None);
+        }
         let Some(row) = GameData::shared()
             .skill_tree(cid, type_value)
             .and_then(|tree| tree.levels.get((level - 1).max(0) as usize))

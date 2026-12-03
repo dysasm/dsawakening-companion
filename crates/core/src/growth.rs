@@ -24,10 +24,15 @@ pub enum Region {
 
 /// The game is now an offline single-player release, and its in-game hero
 /// level cap is 70 (observed 2026-10-26), which matches the Korean live
-/// profile: breakthrough 5, grade 6 and active skills up to 10. A save does
-/// not record its region. A save above these limits stays editable because
-/// every setter keeps `max(limit, current)`.
+/// profile: breakthrough 5 and grade 6. A save does not record its region. A
+/// save above these limits stays editable because every setter keeps
+/// `max(limit, current)`.
 pub const REGION: Region = Region::Korea;
+
+/// Skill levels follow the global content version (M11_2) instead: in the
+/// Steam build an active skill stops at level 7 at breakthrough 3, where the
+/// Korean M11_3 rows would allow 9 (seen in game, 2026-12-03).
+pub const SKILL_REGION: Region = Region::Global;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
