@@ -80,6 +80,17 @@ pub fn write_test_save(directory: &Path) -> Result<PathBuf> {
         }
         game.unlock_all_titles()?;
         game.unlock_all_recipes()?;
+        // Every fourth stackable the game has, with counts from 1 up, so the
+        // inventory is a full grid of icons; then top them all up as Fill does.
+        let stacks: Vec<(i64, i64)> = game
+            .stackable_catalog()
+            .iter()
+            .step_by(4)
+            .take(60)
+            .enumerate()
+            .map(|(index, item)| (item.cid, 1 + index as i64 * 7))
+            .collect();
+        game.add_stackables(&stacks)?;
         game.fill_stackables(25)?;
         let heroes: Vec<i64> = game
             .characters()?

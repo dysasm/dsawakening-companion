@@ -213,6 +213,33 @@ describe('breakthrough', () => {
   });
 });
 
+describe('icons', () => {
+  test('#11 a screen loads its own small icon files, never the whole sprite sheet', async () => {
+    for (const section of ['mounts', 'inventory', 'characters'] as const) {
+      await goTo(section);
+      const urls = new Set<string>();
+      for (const element of document.querySelectorAll('#app *')) {
+        for (const [, url] of getComputedStyle(element).backgroundImage.matchAll(/url\("?([^")]+)"?\)/g)) {
+          if (url) urls.add(url);
+        }
+      }
+      const all = [...urls];
+      expect(
+        all.filter((url) => url.includes('sprite')),
+        `${section} draws from the 4096-pixel sheet`,
+      ).toEqual([]);
+      const icons = all.filter((url) => /\/icons\/[0-9a-f]{8}\/\d+\.webp$/.test(url));
+      expect(icons.length, `${section} icons`).toBeGreaterThan(5);
+      for (const url of icons) {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        expect(Math.max(image.naturalWidth, image.naturalHeight), url).toBeLessThanOrEqual(128);
+      }
+    }
+  });
+});
+
 describe('karma', () => {
   test('#7 a karma above its level cap says so', async () => {
     await goTo('karma');

@@ -97,11 +97,26 @@ export async function until(done: () => boolean, what: string): Promise<void> {
   );
 }
 
+/** Icons are CSS backgrounds, one small file each; screenshots wait for them like images. */
+const loadedIcons = new Set<string>();
+
 async function fonts(): Promise<void> {
   await document.fonts.ready;
-  await Promise.all(
-    [...document.images].filter((image) => !image.complete).map((image) => image.decode().catch(() => undefined)),
-  );
+  const icons = new Set<string>();
+  for (const element of document.querySelectorAll<HTMLElement>('[style*="icons/"]')) {
+    for (const [, url] of element.style.backgroundImage.matchAll(/url\("?([^")]+)"?\)/g)) {
+      if (url && !loadedIcons.has(url)) icons.add(url);
+    }
+  }
+  await Promise.all([
+    ...[...document.images].filter((image) => !image.complete).map((image) => image.decode().catch(() => undefined)),
+    ...[...icons].map(async (url) => {
+      const image = new Image();
+      image.src = url;
+      await image.decode().catch(() => undefined);
+      loadedIcons.add(url);
+    }),
+  ]);
 }
 
 export function frames(count: number): Promise<void> {

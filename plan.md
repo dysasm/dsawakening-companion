@@ -29,18 +29,19 @@ How UI changes have been verified so far: the agent builds the Windows exe, some
 
 In one working session the user reported nine UI bugs, each found by eye after a change was declared done:
 
-| #   | Bug                                                                                                 | Root-cause class             | Would have been caught by                                                     |
-| --- | --------------------------------------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
-| 1   | Shift-click left the clicked tile without its selection ring (focus ring overrode it)               | State styling conflict       | Behaviour test: after Shift-click every selected tile has the selected style  |
-| 2   | Add-items dialog resized as items were picked, moving its buttons                                   | Layout instability           | Stability test: dialog and button rects unchanged while picking               |
-| 3   | Skill +/− buttons jumped down when spam-clicked (cost block vanished at the cap)                    | Layout instability           | Stability test: click + to the cap, button rect unchanged                     |
-| 4   | Skill levels allowed 9 when the game caps at 7                                                      | Wrong game rule (core)       | Rust test (added since)                                                       |
-| 5   | Gear detail card squashed to a thin strip (flex shrink in a scrolling column)                       | Overflow / sizing            | Layout invariant: card height at least its aspect-ratio height                |
-| 6   | Card "bumped" when switching pieces (scrollbar appeared after async load)                           | Layout instability           | Stability test: card rect identical across piece switches, after loads settle |
-| 7   | Karma at level 70 with cap 20 labelled "At the level cap"                                           | Wrong copy for an edge state | Behaviour test on fixture data with an over-cap item                          |
-| 8   | Costume worn by another hero shown as "Not worn"                                                    | Data-to-UI mapping           | Behaviour test: tile label and panel select agree                             |
-| 9   | Gear side panel cut off on the right (Radix ScrollArea's `display: table` grew to a long stat name) | Overflow / sizing            | Layout invariant: nothing inside a side panel extends past its column         |
-| 10  | Break through offered below the level cap (Lv. 2 / 20 could break through)                          | Wrong game rule (core + UI)  | Rust test and behaviour test: button disabled below the cap                   |
+| #   | Bug                                                                                                     | Root-cause class             | Would have been caught by                                                         |
+| --- | ------------------------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------------------------------------------------------- |
+| 1   | Shift-click left the clicked tile without its selection ring (focus ring overrode it)                   | State styling conflict       | Behaviour test: after Shift-click every selected tile has the selected style      |
+| 2   | Add-items dialog resized as items were picked, moving its buttons                                       | Layout instability           | Stability test: dialog and button rects unchanged while picking                   |
+| 3   | Skill +/− buttons jumped down when spam-clicked (cost block vanished at the cap)                        | Layout instability           | Stability test: click + to the cap, button rect unchanged                         |
+| 4   | Skill levels allowed 9 when the game caps at 7                                                          | Wrong game rule (core)       | Rust test (added since)                                                           |
+| 5   | Gear detail card squashed to a thin strip (flex shrink in a scrolling column)                           | Overflow / sizing            | Layout invariant: card height at least its aspect-ratio height                    |
+| 6   | Card "bumped" when switching pieces (scrollbar appeared after async load)                               | Layout instability           | Stability test: card rect identical across piece switches, after loads settle     |
+| 7   | Karma at level 70 with cap 20 labelled "At the level cap"                                               | Wrong copy for an edge state | Behaviour test on fixture data with an over-cap item                              |
+| 8   | Costume worn by another hero shown as "Not worn"                                                        | Data-to-UI mapping           | Behaviour test: tile label and panel select agree                                 |
+| 9   | Gear side panel cut off on the right (Radix ScrollArea's `display: table` grew to a long stat name)     | Overflow / sizing            | Layout invariant: nothing inside a side panel extends past its column             |
+| 10  | Break through offered below the level cap (Lv. 2 / 20 could break through)                              | Wrong game rule (core + UI)  | Rust test and behaviour test: button disabled below the cap                       |
+| 11  | Icons slow to appear on every screen switch (all drawn from one 4096×2944 sprite, re-decoded each time) | Performance / asset shape    | Behaviour test: no screen draws from the sheet; each icon is its own ≤128 px file |
 
 Every one of them is mechanical to detect.
 Six of nine are layout problems that unit tests cannot see and a click-only end-to-end test also misses unless it asserts geometry.
