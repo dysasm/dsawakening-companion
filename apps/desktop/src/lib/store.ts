@@ -185,6 +185,7 @@ export interface AppActions {
   setCharacter(cid: number, field: string, value: number): Promise<void>;
   removeCharacter(cid: number): Promise<void>;
   setSkill(cid: number, typeValue: number, level: number): Promise<void>;
+  maxCharacter(cid: number): Promise<void>;
   removeSkill(cid: number, typeValue: number): Promise<void>;
   setTeamSlot(pageId: number, slot: number, cid: number): Promise<void>;
   setEquipment(dbid: string, field: string, value: number): Promise<void>;
@@ -1020,6 +1021,27 @@ export const useApp = create<Store>((set, get) => {
         },
       );
       if (removed !== null) toast.success('Character removed.');
+    },
+
+    async maxCharacter(cid) {
+      const maxed = await attempt(
+        'Maxing out hero',
+        () => api.maxCharacter(cid),
+        async () => {
+          await get().loadCharacters();
+          await get().loadOverview();
+          await read(
+            () => api.skills(cid),
+            (skills) => set({ skills }),
+          );
+        },
+      );
+      if (maxed === null) return;
+      if (maxed.skillsRaised === 0) toast.info(`Already at level ${maxed.level} with every skill at its cap.`);
+      else
+        toast.success(
+          `Level ${maxed.level}, ${maxed.skillsRaised} skill${maxed.skillsRaised === 1 ? '' : 's'} raised to the cap.`,
+        );
     },
 
     async setSkill(cid, typeValue, level) {

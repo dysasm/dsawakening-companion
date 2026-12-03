@@ -223,6 +223,11 @@ export async function skills(cid: number): Promise<Skill[]> {
   return invoke<Skill[]>('skills_get', { cid });
 }
 
+/** Raises a hero to its level cap and every skill to its cap at the current breakthrough. */
+export async function maxCharacter(cid: number): Promise<{ level: number; skillsRaised: number }> {
+  return invoke('character_max', { cid });
+}
+
 export async function setSkill(cid: number, typeValue: number, level: number): Promise<void> {
   await invoke('skill_set', { cid, typeValue, level });
 }

@@ -202,6 +202,40 @@ fn every_mutation_survives_a_write() {
                     .any(|skill| skill.type_value == 3 && skill.level == limits.skill_low)
             );
             game.remove_skill(first, 3).expect("skill remove");
+
+            // Max out: a hero no other check touches reaches its level cap
+            // and every saved skill slot's cap, and a second call has nothing
+            // left to raise.
+            if let Some(third) = characters.get(2) {
+                let maxed = game.max_character(third.cid).expect("max character");
+                let after = game
+                    .characters()
+                    .expect("characters")
+                    .into_iter()
+                    .find(|character| character.cid == third.cid)
+                    .expect("character");
+                assert_eq!(maxed.level, after.level);
+                assert_eq!(after.level, after.limits.level.max(third.level));
+                for skill in game.skills(third.cid).expect("skills") {
+                    if !skill.editable {
+                        continue;
+                    }
+                    let cap = match skill.type_value {
+                        801 => after.limits.skill_special,
+                        5..=7 => after.limits.skill_mid,
+                        _ => after.limits.skill_low,
+                    };
+                    if cap > 0 {
+                        assert!(
+                            skill.saved && skill.level >= cap,
+                            "skill {}",
+                            skill.type_value
+                        );
+                    }
+                }
+                let again = game.max_character(third.cid).expect("max again");
+                assert_eq!(again.skills_raised, 0);
+            }
             let team = game
                 .teams()
                 .expect("teams")

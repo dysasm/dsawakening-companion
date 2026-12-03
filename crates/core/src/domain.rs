@@ -1709,6 +1709,53 @@ impl<'a> Game<'a> {
         Ok(())
     }
 
+    /// Raises a hero to what its breakthrough allows: the level cap (at the
+    /// EXP that starts it) and every skill slot the game saves to its cap,
+    /// adding the rows of skills not learned yet. Nothing is lowered, and the
+    /// breakthrough itself stays as it is.
+    pub fn max_character(&mut self, cid: i64) -> Result<MaxedHero> {
+        let (level, exp, ascend) = self.character_growth(cid)?;
+        let limits = hero_limits(level, exp, ascend, self.adventure_grade()?);
+        let growth = Growth::shared();
+        let raises: Vec<(i64, i64)> = self
+            .skills(cid)?
+            .into_iter()
+            .filter(|skill| skill.editable)
+            .filter_map(|skill| {
+                let cap = growth.skill_cap(skill.type_value, limits.stage, REGION)?;
+                (cap > 0 && (!skill.saved || skill.level < cap)).then_some((skill.type_value, cap))
+            })
+            .collect();
+        let new_level = level.max(limits.level);
+        if new_level == level && raises.is_empty() {
+            return Ok(MaxedHero {
+                level,
+                skills_raised: 0,
+            });
+        }
+        let transaction = self.conn().unchecked_transaction()?;
+        if new_level != level {
+            let start = growth::start_exp(growth.hero_exp(), new_level).unwrap_or(exp);
+            transaction.execute(
+                "UPDATE tb_character SET LEVEL=?, EXP=? WHERE USER_DBID=? AND CHARACTER_CID=?",
+                params![new_level, start, self.user_id, cid],
+            )?;
+        }
+        for (type_value, cap) in &raises {
+            transaction.execute(
+                "INSERT INTO tb_skill_growth (USER_DBID, CHARACTER_CID, TYPE_VALUE, SLOT_LEVEL) VALUES (?,?,?,?)
+                 ON CONFLICT(USER_DBID, CHARACTER_CID, TYPE_VALUE) DO UPDATE SET SLOT_LEVEL=excluded.SLOT_LEVEL",
+                params![self.user_id, cid, type_value, cap],
+            )?;
+        }
+        transaction.commit()?;
+        self.touch();
+        Ok(MaxedHero {
+            level: new_level,
+            skills_raised: raises.len() as i64,
+        })
+    }
+
     pub fn remove_skill(&mut self, cid: i64, type_value: i64) -> Result<()> {
         self.conn().execute(
             "DELETE FROM tb_skill_growth WHERE USER_DBID=? AND CHARACTER_CID=? AND TYPE_VALUE=?",
@@ -3119,6 +3166,14 @@ pub struct GrowthLimits {
     pub skill_mid: i64,
     /// The special 801 slot.
     pub skill_special: i64,
+}
+
+/// What [`Game::max_character`] did.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaxedHero {
+    pub level: i64,
+    pub skills_raised: i64,
 }
 
 fn hero_limits(level: i64, exp: i64, ascend: i64, grade: i64) -> GrowthLimits {

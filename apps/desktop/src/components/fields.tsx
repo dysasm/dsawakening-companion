@@ -1,4 +1,6 @@
+import { Minus, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { clampBigNumberDraft, clampNumberDraft, parseBigNumberDraft, parseNumberDraft } from '@/lib/numbers';
 import { useApp } from '@/lib/store';
@@ -88,6 +90,62 @@ export function NumberField({
         }
       }}
     />
+  );
+}
+
+/**
+ * A small integer with − and + buttons around a typed field, for values that
+ * move a step at a time, such as a level. Each press commits at once.
+ */
+export function StepperField({
+  value,
+  onCommit,
+  min = 0,
+  max,
+  disabled,
+  className,
+  ariaLabel,
+}: {
+  value: number;
+  onCommit: (value: number) => void;
+  min?: number;
+  max: number;
+  disabled?: boolean;
+  className?: string;
+  ariaLabel: string;
+}) {
+  return (
+    <div className={cn('flex items-center gap-1', className)}>
+      <Button
+        variant="outline"
+        size="icon-sm"
+        disabled={disabled || value <= min}
+        title={`Lower ${ariaLabel}`}
+        onClick={() => onCommit(Math.max(min, value - 1))}
+      >
+        <Minus />
+        <span className="sr-only">Lower {ariaLabel}</span>
+      </Button>
+      <NumberField
+        value={value}
+        onCommit={onCommit}
+        min={min}
+        max={max}
+        disabled={disabled}
+        ariaLabel={ariaLabel}
+        className="h-8 w-14 text-center"
+      />
+      <Button
+        variant="outline"
+        size="icon-sm"
+        disabled={disabled || value >= max}
+        title={`Raise ${ariaLabel}`}
+        onClick={() => onCommit(Math.min(max, value + 1))}
+      >
+        <Plus />
+        <span className="sr-only">Raise {ariaLabel}</span>
+      </Button>
+    </div>
   );
 }
 

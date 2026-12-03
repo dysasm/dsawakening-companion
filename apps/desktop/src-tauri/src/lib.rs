@@ -512,6 +512,14 @@ fn character_set(
 }
 
 #[tauri::command]
+fn character_max(
+    state: State<'_, AppState>,
+    cid: i64,
+) -> CommandResult<dsa_core::domain::MaxedHero> {
+    game(&state, |game| game.max_character(cid))
+}
+
+#[tauri::command]
 fn character_remove(state: State<'_, AppState>, cid: i64) -> CommandResult<()> {
     game(&state, |game| game.remove_character(cid))
 }
@@ -846,6 +854,7 @@ pub fn run() {
             stacks_fill,
             characters_get,
             character_set,
+            character_max,
             character_remove,
             skills_get,
             skill_set,

@@ -220,8 +220,12 @@ export function InventoryScreen() {
                     // foot as in the game's inventory.
                     style={{ backgroundImage: `url(${gradeTile(stack.item.grade)})` }}
                     className={cn(
-                      'group relative flex aspect-[194/238] flex-col items-center overflow-hidden rounded-lg bg-cover bg-center text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-                      active ? 'ring-2 ring-brand' : 'hover:brightness-110',
+                      'group relative flex aspect-[194/238] flex-col items-center overflow-hidden rounded-lg bg-cover bg-center text-left outline-none',
+                      // A Shift- or Ctrl-click focuses the tile as if from the
+                      // keyboard; a selected tile keeps its own ring colour then.
+                      active
+                        ? 'ring-2 ring-brand focus-visible:ring-3'
+                        : 'hover:brightness-110 focus-visible:ring-3 focus-visible:ring-ring/50',
                     )}
                   >
                     <div className="flex flex-1 items-center justify-center">
@@ -595,7 +599,7 @@ function AddStackDialog({
         </DialogHeader>
         <div className="space-y-3">
           <SearchField value={query} onChange={setQuery} placeholder="Search the stackable catalog" />
-          <div className="scroll-thin max-h-64 overflow-y-auto rounded-lg border">
+          <div className="scroll-thin h-64 overflow-y-auto rounded-lg border">
             {results.length === 0 ? (
               <p className="p-6 text-center text-xs text-muted-foreground">No stackable item matches that search.</p>
             ) : (
@@ -641,50 +645,60 @@ function AddStackDialog({
               </div>
             )}
           </div>
-          {picked.length > 0 && (
-            <div className="rounded-lg border bg-muted/20">
-              <div className="flex items-center gap-2 border-b px-3 py-2 text-xs">
-                <span className="font-medium">{picked.length} selected</span>
-                <span className="ml-auto text-muted-foreground">Set all to</span>
-                <Button size="xs" variant="outline" onClick={() => setAll('1')}>
-                  1
-                </Button>
-                <Button size="xs" variant="outline" onClick={() => setAll(String(MAX_STACK))}>
-                  {formatNumber(MAX_STACK)}
-                </Button>
-                <Button size="xs" variant="ghost" onClick={() => setPicked([])}>
-                  Clear
-                </Button>
-              </div>
-              <div className="scroll-thin max-h-48 divide-y overflow-y-auto">
-                {picked.map((entry) => (
-                  <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
-                    <ItemIcon item={entry.item} size={28} />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm">{itemName(entry.item, language)}</div>
-                      <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
-                    </div>
-                    <Input
-                      value={entry.count}
-                      inputMode="numeric"
-                      aria-label={`${itemName(entry.item, language)} count`}
-                      aria-invalid={invalid.has(entry.item.cid)}
-                      className="numeric h-8 w-28 text-right"
-                      onChange={(event) => setCount(entry.item.cid, event.target.value)}
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={`Remove ${itemName(entry.item, language)}`}
-                      onClick={() => toggle(entry.item)}
-                    >
-                      <X />
-                    </Button>
-                  </div>
-                ))}
-              </div>
+          {/* Always the same height, empty or full, so the dialog and its
+              buttons stay put while items are picked. */}
+          <div className="rounded-lg border bg-muted/20">
+            <div className="flex h-10 items-center gap-2 border-b px-3 text-xs">
+              <span className="font-medium">{picked.length} selected</span>
+              <span className="ml-auto text-muted-foreground">Set all to</span>
+              <Button size="xs" variant="outline" disabled={picked.length === 0} onClick={() => setAll('1')}>
+                1
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={picked.length === 0}
+                onClick={() => setAll(String(MAX_STACK))}
+              >
+                {formatNumber(MAX_STACK)}
+              </Button>
+              <Button size="xs" variant="ghost" disabled={picked.length === 0} onClick={() => setPicked([])}>
+                Clear
+              </Button>
             </div>
-          )}
+            {picked.length === 0 && (
+              <p className="flex h-48 items-center justify-center text-xs text-muted-foreground">
+                Click items above to pick them.
+              </p>
+            )}
+            <div className={cn('scroll-thin h-48 divide-y overflow-y-auto', picked.length === 0 && 'hidden')}>
+              {picked.map((entry) => (
+                <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
+                  <ItemIcon item={entry.item} size={28} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm">{itemName(entry.item, language)}</div>
+                    <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
+                  </div>
+                  <Input
+                    value={entry.count}
+                    inputMode="numeric"
+                    aria-label={`${itemName(entry.item, language)} count`}
+                    aria-invalid={invalid.has(entry.item.cid)}
+                    className="numeric h-8 w-28 text-right"
+                    onChange={(event) => setCount(entry.item.cid, event.target.value)}
+                  />
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={`Remove ${itemName(entry.item, language)}`}
+                    onClick={() => toggle(entry.item)}
+                  >
+                    <X />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
