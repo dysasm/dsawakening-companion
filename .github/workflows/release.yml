@@ -84,11 +84,11 @@ jobs:
         # is how it tells the zip's platform.
         run: |
           set -euo pipefail
-          name="dragonsword-save-editor-${VERSION}-windows-x64"
+          name="dsawakening-companion-${VERSION}-windows-x64"
           mkdir dist
           exe=(target/release/bundle/nsis/*-setup.exe)
           msi=(target/release/bundle/msi/*.msi)
-          app=target/release/dragonsword-save-editor.exe
+          app=target/release/dsawakening-companion.exe
           if [ "${#exe[@]}" -ne 1 ] || [ "${#msi[@]}" -ne 1 ] || [ ! -f "$app" ]; then
             echo "::error::expected one NSIS installer, one MSI and the app's exe"
             ls -R target/release/bundle
@@ -148,7 +148,7 @@ jobs:
           fi
           previous=$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)
           repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          name="dragonsword-save-editor-$TAG-windows-x64"
+          name="dsawakening-companion-$TAG-windows-x64"
           {
             if [ -s changes.md ]; then
               cat changes.md

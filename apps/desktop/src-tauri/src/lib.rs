@@ -82,7 +82,7 @@ fn show_close_fallback(app: &tauri::AppHandle, dirty: bool, close: impl FnOnce()
     let mut dialog = app
         .dialog()
         .message(message)
-        .title("Close DragonSword Save Editor?")
+        .title("Close DragonSword Awakening Companion?")
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Close without saving".into(),
             "Keep editing".into(),
@@ -873,7 +873,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building DragonSword Save Editor")
+        .expect("error while building DragonSword Awakening Companion")
         .run(|app_handle, event| {
             // Quitting through the menu or Cmd+Q does not raise a window
             // close request. Ask the UI through the same event instead, but

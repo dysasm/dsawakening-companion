@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DragonSword Save Editor",
-  "mainBinaryName": "dragonsword-save-editor",
+  "productName": "DragonSword Awakening Companion",
+  "mainBinaryName": "dsawakening-companion",
   "identifier": "io.github.dysasm.dsawakening-companion",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DragonSword Save Editor",
+        "title": "DragonSword Awakening Companion",
         "width": 1280,
         "height": 860,
         "minWidth": 1040,

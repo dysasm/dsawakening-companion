@@ -78,8 +78,8 @@ export function App() {
 
   useEffect(() => {
     document.title = save
-      ? `Account ${save.accountId} · Slot ${save.slot} — DragonSword Save Editor`
-      : 'DragonSword Save Editor';
+      ? `Account ${save.accountId} · Slot ${save.slot} — DragonSword Awakening Companion`
+      : 'DragonSword Awakening Companion';
   }, [save]);
 
   useEffect(() => {
@@ -256,7 +256,7 @@ function BootSplash() {
         </div>
         <div className="text-center">
           <div className="font-heading text-sm font-semibold tracking-[0.14em] uppercase">DragonSword</div>
-          <div className="mt-1 text-[10px] tracking-[0.18em] text-muted-foreground uppercase">Save Editor</div>
+          <div className="mt-1 text-[10px] tracking-[0.18em] text-muted-foreground uppercase">Awakening Companion</div>
         </div>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner className="size-3.5" />
@@ -275,7 +275,7 @@ function DesktopRequired() {
           <img src="/icon.png" alt="" className="size-12 rounded-xl ring-1 ring-white/10" />
           <div>
             <div className="font-heading text-sm font-semibold tracking-[0.14em] uppercase">DragonSword</div>
-            <div className="text-[10px] tracking-[0.18em] text-muted-foreground uppercase">Save Editor</div>
+            <div className="text-[10px] tracking-[0.18em] text-muted-foreground uppercase">Awakening Companion</div>
           </div>
         </div>
         <h1 className="mt-6 font-heading text-xl font-semibold tracking-tight">Open this in the desktop app</h1>

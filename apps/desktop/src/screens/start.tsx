@@ -63,7 +63,7 @@ export function StartScreen() {
                 DragonSword
               </div>
               <div className="mt-1 text-xs leading-none tracking-[0.18em] text-muted-foreground uppercase">
-                Save Editor
+                Awakening Companion
               </div>
             </div>
           </div>

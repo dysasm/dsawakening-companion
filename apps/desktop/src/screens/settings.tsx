@@ -305,7 +305,7 @@ export function SettingsScreen() {
 
         <Panel title="About and credits" description="This is an unofficial, offline fan tool.">
           <div className="space-y-2 text-xs">
-            <AboutRow label="Product" value="DragonSword Save Editor" />
+            <AboutRow label="Product" value="DragonSword Awakening Companion" />
             <AboutRow label="Version" value={info?.version ?? '0.1.0'} />
             <AboutRow label="Platform" value={info?.platform ?? 'unknown'} />
             <AboutRow label="Data directory" value={info?.dataDir ?? 'unknown'} mono />

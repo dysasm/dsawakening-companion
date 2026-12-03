@@ -1,6 +1,6 @@
 [package]
 name = "dsa-desktop"
-description = "DragonSword Save Editor desktop shell"
+description = "DragonSword Awakening Companion desktop shell"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
