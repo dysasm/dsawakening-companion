@@ -222,6 +222,12 @@ export function CatalogPickDialog({
         : [...current, { item, count: '1' }],
     );
   const pick = (item: Item, event: MouseEvent) => {
+    if (picked.length === 0) {
+      // The first pick opens the picked list and shortens the catalog; keep
+      // the row just clicked in view.
+      const row = event.currentTarget as HTMLElement;
+      requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest' }));
+    }
     const from = anchor === null ? -1 : results.findIndex((result) => result.cid === anchor);
     const to = results.findIndex((result) => result.cid === item.cid);
     setAnchor(item.cid);
@@ -269,118 +275,119 @@ export function CatalogPickDialog({
         </DialogHeader>
         <div className="space-y-3">
           <SearchField value={query} onChange={setQuery} placeholder="Search by name or CID" />
-          <ScrollArea className="h-64 rounded-lg border">
-            {catalog === null ? (
-              <div className="flex h-64 items-center justify-center">
-                <Spinner />
-              </div>
-            ) : results.length === 0 ? (
-              <p className="p-6 text-center text-xs text-muted-foreground">Nothing matches that search.</p>
-            ) : (
-              <div className="divide-y">
-                {results.map((item) => {
-                  const current = owned.get(item.cid);
-                  const active = pickedIds.has(item.cid);
-                  return (
-                    <button
-                      key={item.cid}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={(event) => pick(item, event)}
-                      className={cn(
-                        'flex w-full items-center gap-3 px-3 py-2 text-left transition-colors select-none hover:bg-accent/60',
-                        active && 'bg-accent',
-                      )}
-                    >
-                      {/* Drawn, not a Checkbox: that is a button, and a button may not hold another. */}
-                      <span
-                        aria-hidden
+          {/* A fixed height shared by the catalog and the picked list: the list
+              opens with the first pick by taking room from the catalog, so the
+              dialog and its buttons never move (#2). */}
+          <div className="flex h-[31.5rem] flex-col gap-3">
+            <ScrollArea className="min-h-0 flex-1 rounded-lg border">
+              {catalog === null ? (
+                <div className="flex h-64 items-center justify-center">
+                  <Spinner />
+                </div>
+              ) : results.length === 0 ? (
+                <p className="p-6 text-center text-xs text-muted-foreground">Nothing matches that search.</p>
+              ) : (
+                <div className="divide-y">
+                  {results.map((item) => {
+                    const current = owned.get(item.cid);
+                    const active = pickedIds.has(item.cid);
+                    return (
+                      <button
+                        key={item.cid}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={(event) => pick(item, event)}
                         className={cn(
-                          'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input shadow-xs dark:bg-input/30',
-                          active && 'border-brand bg-brand text-primary-foreground dark:bg-brand',
+                          'flex w-full items-center gap-3 px-3 py-2 text-left transition-colors select-none hover:bg-accent/60',
+                          active && 'bg-accent',
                         )}
                       >
-                        {active && <Check className="size-3.5" />}
-                      </span>
-                      <ItemIcon item={item} size={32} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">{itemName(item, language)}</div>
-                        <div className="text-xs text-muted-foreground">
-                          CID {item.cid}
-                          {item.grade ? ` · ${item.grade}` : ''}
+                        {/* Drawn, not a Checkbox: that is a button, and a button may not hold another. */}
+                        <span
+                          aria-hidden
+                          className={cn(
+                            'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input shadow-xs dark:bg-input/30',
+                            active && 'border-brand bg-brand text-primary-foreground dark:bg-brand',
+                          )}
+                        >
+                          {active && <Check className="size-3.5" />}
+                        </span>
+                        <ItemIcon item={item} size={32} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium">{itemName(item, language)}</div>
+                          <div className="text-xs text-muted-foreground">
+                            CID {item.cid}
+                            {item.grade ? ` · ${item.grade}` : ''}
+                          </div>
                         </div>
-                      </div>
-                      {current ? (
-                        <CountPill tone="brand">owned {formatNumber(current)}</CountPill>
-                      ) : (
-                        <CountPill>new</CountPill>
-                      )}
-                    </button>
-                  );
-                })}
-                {totalMatches > MAX_DIALOG_RESULTS && (
-                  <p className="px-3 py-2 text-center text-xs text-muted-foreground">
-                    Showing {formatNumber(MAX_DIALOG_RESULTS)} of {formatNumber(totalMatches)} matches. Narrow your
-                    search to see more.
-                  </p>
-                )}
-              </div>
-            )}
-          </ScrollArea>
-          <div className="rounded-lg border bg-muted/20">
-            <div className="flex h-10 items-center gap-2 border-b px-3 text-xs">
-              <span className="font-medium">{picked.length} selected</span>
-              <span className="ml-auto text-muted-foreground">Set all to</span>
-              {presets.map((preset) => (
-                <Button
-                  key={preset}
-                  size="xs"
-                  variant="outline"
-                  disabled={picked.length === 0}
-                  onClick={() => setAll(preset)}
-                >
-                  {formatNumber(preset)}
-                </Button>
-              ))}
-              <Button size="xs" variant="ghost" disabled={picked.length === 0} onClick={() => setPicked([])}>
-                Clear
-              </Button>
-            </div>
-            {picked.length === 0 ? (
-              <p className="flex h-48 items-center justify-center text-xs text-muted-foreground">
-                Click items above to pick them.
-              </p>
-            ) : (
-              <ScrollArea className="h-48">
-                <div className="divide-y">
-                  {picked.map((entry) => (
-                    <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
-                      <ItemIcon item={entry.item} size={28} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm">{itemName(entry.item, language)}</div>
-                        <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
-                      </div>
-                      <Input
-                        value={entry.count}
-                        inputMode="numeric"
-                        aria-label={`${itemName(entry.item, language)} count`}
-                        aria-invalid={invalid.has(entry.item.cid)}
-                        className="numeric h-8 w-28 text-right"
-                        onChange={(event) => setCount(entry.item.cid, event.target.value)}
-                      />
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label={`Remove ${itemName(entry.item, language)}`}
-                        onClick={() => toggle(entry.item)}
-                      >
-                        <X />
-                      </Button>
-                    </div>
-                  ))}
+                        {current ? (
+                          <CountPill tone="brand">owned {formatNumber(current)}</CountPill>
+                        ) : (
+                          <CountPill>new</CountPill>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {totalMatches > MAX_DIALOG_RESULTS && (
+                    <p className="px-3 py-2 text-center text-xs text-muted-foreground">
+                      Showing {formatNumber(MAX_DIALOG_RESULTS)} of {formatNumber(totalMatches)} matches. Narrow your
+                      search to see more.
+                    </p>
+                  )}
                 </div>
-              </ScrollArea>
-            )}
+              )}
+            </ScrollArea>
+            <div className="shrink-0 rounded-lg border bg-muted/20">
+              {picked.length === 0 ? (
+                <p className="flex h-10 items-center px-3 text-xs text-muted-foreground">
+                  Click items above to pick them.
+                </p>
+              ) : (
+                <>
+                  <div className="flex h-10 items-center gap-2 border-b px-3 text-xs">
+                    <span className="font-medium">{picked.length} selected</span>
+                    <span className="ml-auto text-muted-foreground">Set all to</span>
+                    {presets.map((preset) => (
+                      <Button key={preset} size="xs" variant="outline" onClick={() => setAll(preset)}>
+                        {formatNumber(preset)}
+                      </Button>
+                    ))}
+                    <Button size="xs" variant="ghost" onClick={() => setPicked([])}>
+                      Clear
+                    </Button>
+                  </div>
+                  <ScrollArea className="h-48">
+                    <div className="divide-y">
+                      {picked.map((entry) => (
+                        <div key={entry.item.cid} className="flex items-center gap-3 px-3 py-1.5">
+                          <ItemIcon item={entry.item} size={28} />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm">{itemName(entry.item, language)}</div>
+                            <div className="text-xs text-muted-foreground">CID {entry.item.cid}</div>
+                          </div>
+                          <Input
+                            value={entry.count}
+                            inputMode="numeric"
+                            aria-label={`${itemName(entry.item, language)} count`}
+                            aria-invalid={invalid.has(entry.item.cid)}
+                            className="numeric h-8 w-28 text-right"
+                            onChange={(event) => setCount(entry.item.cid, event.target.value)}
+                          />
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            aria-label={`Remove ${itemName(entry.item, language)}`}
+                            onClick={() => toggle(entry.item)}
+                          >
+                            <X />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </ScrollArea>
+                </>
+              )}
+            </div>
           </div>
         </div>
         <DialogFooter>
