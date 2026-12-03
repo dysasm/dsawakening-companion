@@ -3,7 +3,7 @@
 import { afterEach, beforeAll, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { Skill } from '@/lib/types';
-import { goTo, problems, settle, startApp, until } from './harness';
+import { goTo, problems, settle, startApp, until, viewport } from './harness';
 import { layoutProblems, rects } from './layout';
 
 let app: Awaited<ReturnType<typeof startApp>>;
@@ -267,5 +267,45 @@ describe('costumes', () => {
       expect(shown).not.toBe('');
       expect(shown).not.toBe('Not worn');
     }
+  });
+});
+
+describe('quests', () => {
+  test('#12 the category tabs wrap below each other, not over the search field', async () => {
+    try {
+      // Narrow enough that the seven tabs take two rows.
+      await viewport(1000, 800);
+      await goTo('quests');
+      const list = document.querySelector<HTMLElement>('#app [role="tablist"]');
+      const search = document.querySelector<HTMLElement>('#app input[placeholder^="Search quests"]');
+      if (!list || !search) throw new Error('no quest tabs or search field');
+      const triggers = [...list.querySelectorAll<HTMLElement>('[role="tab"]')];
+      const rows = new Set(triggers.map((each) => Math.round(each.getBoundingClientRect().top)));
+      expect(rows.size, 'tab rows at 1000 px').toBeGreaterThan(1);
+      const box = list.getBoundingClientRect();
+      for (const trigger of triggers) {
+        expect(trigger.getBoundingClientRect().bottom, trigger.textContent ?? '').toBeLessThanOrEqual(box.bottom + 1);
+      }
+      expect(box.bottom).toBeLessThanOrEqual(search.getBoundingClientRect().top);
+    } finally {
+      await viewport(1280, 800);
+    }
+  });
+
+  test('#13 quest names show "&", not the XML entity "&amp;"', async () => {
+    await goTo('quests');
+    const all = [...document.querySelectorAll<HTMLElement>('#app [role="tab"]')].find((tab) =>
+      tab.textContent?.startsWith('All'),
+    );
+    const search = document.querySelector<HTMLInputElement>('#app input[placeholder^="Search quests"]');
+    if (!all || !search) throw new Error('no All tab or search field');
+    await click(all);
+    await userEvent.fill(search, 'Rolling');
+    await settle();
+    const text = document.querySelector('#app main')?.textContent ?? '';
+    expect(text).toContain('Rolling & Jumping');
+    expect(text).not.toMatch(/&(amp|lt|gt|quot|apos|#\d+);/);
+    await userEvent.fill(search, '');
+    await settle();
   });
 });

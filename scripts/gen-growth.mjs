@@ -52,14 +52,25 @@ const TABLES = [
   'EquipmentSubStatData',
 ];
 
-/** Every row of a table, as attribute maps with the namespace prefix removed. */
+const ENTITIES = { lt: '<', gt: '>', quot: '"', amp: '&', apos: "'" };
+/** An XML attribute value with its entities decoded, so a name reads "Rolling & Jumping", not "Rolling &amp; Jumping". */
+function decode(value) {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (whole, entity) => {
+    if (entity[0] !== '#') return ENTITIES[entity] ?? whole;
+    const code =
+      entity[1] === 'x' || entity[1] === 'X' ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+    return String.fromCodePoint(code);
+  });
+}
+
+/** Every row of a table, as attribute maps with the namespace prefix removed and entities decoded. */
 function rows(table) {
   const text = readFileSync(join(extractDir, `${table}.xml`), 'utf8');
   const out = [];
   for (const element of text.matchAll(/<[\w-]+:(\w+)\s([^<>]*?)\/>/g)) {
     const row = {};
     for (const attribute of element[2].matchAll(/[\w-]+:(\w+)="([^"]*)"/g)) {
-      row[attribute[1]] = attribute[2];
+      row[attribute[1]] = decode(attribute[2]);
     }
     out.push(row);
   }
