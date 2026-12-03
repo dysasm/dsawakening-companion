@@ -538,9 +538,15 @@ mod tests {
     fn names_have_their_xml_entities_decoded() {
         // The game's tables escape "&" and friends; a name must read "Rolling & Jumping".
         for entity in ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;", "&#"] {
-            assert!(!GROWTH_JSON.contains(entity), "growth.json still has {entity}");
+            assert!(
+                !GROWTH_JSON.contains(entity),
+                "growth.json still has {entity}"
+            );
         }
-        assert_eq!(Growth::shared().quest(90_002).unwrap().name_en, "Basic Controls: Rolling & Jumping");
+        assert_eq!(
+            Growth::shared().quest(90_002).unwrap().name_en,
+            "Basic Controls: Rolling & Jumping"
+        );
     }
 
     #[test]
