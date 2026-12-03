@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { type MouseEvent, type ReactNode, useMemo, useState } from 'react';
 import { SearchField } from '@/components/fields';
 import { GradeStars } from '@/components/game-text';
@@ -6,7 +6,6 @@ import { gradeTile } from '@/components/grade-art';
 import { ItemIcon } from '@/components/item-icon';
 import { CountPill } from '@/components/summary';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -293,12 +292,16 @@ export function CatalogPickDialog({
                         active && 'bg-accent',
                       )}
                     >
-                      <Checkbox
-                        tabIndex={-1}
+                      {/* Drawn, not a Checkbox: that is a button, and a button may not hold another. */}
+                      <span
                         aria-hidden
-                        checked={active}
-                        className="pointer-events-none data-checked:border-brand data-checked:bg-brand"
-                      />
+                        className={cn(
+                          'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input shadow-xs dark:bg-input/30',
+                          active && 'border-brand bg-brand text-primary-foreground dark:bg-brand',
+                        )}
+                      >
+                        {active && <Check className="size-3.5" />}
+                      </span>
                       <ItemIcon item={item} size={32} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">{itemName(item, language)}</div>

@@ -1,6 +1,6 @@
 # Plan: stop UI regressions from reaching the user
 
-Status: revised after Gemini's review (section 11), 2026-12-03.
+Status: phases 0–2 and the CI step done (section 12); phases 3–6 open. Revised after Gemini's review (section 11), 2026-12-03.
 Branch: `inventory-bulk-and-stat-picker`.
 
 ## 1. Context for the reviewer
@@ -206,3 +206,17 @@ Gemini reviewed the first draft. Its factual claims were checked against the rep
 - Phase 4: `xvfb-run` on Linux and a version-matched `msedgedriver` on Windows.
 - Phase 6: kept optional, decided on evidence after Phases 2 and 3.
 - Open questions 1 and 2 resolved (section 8).
+
+## 12. Progress
+
+Done on 2026-12-03:
+- Phase 0: `AGENTS.md` (definition of done, regression test first, `pnpm desktop:win` as the only build for the user, resource limits, Radix only) and `scripts/build-windows.sh`.
+- Phase 1: `dsa_core::testing::write_test_save` builds the synthetic save from `crates/core/tests/data/save-schema.sql` (the game's 106 tables, no rows, written by the `dump_schema` example). Rows the editor can write go through its own functions; the rest are inserted directly. Ids, stat rolls and every timestamp are fixed, and a Rust test checks two builds hold the same rows. It covers the longest stat names, a karma above its cap, a costume on the wrong hero, gear at every enchant step, a broken gem link (a consistency warning) and ids above 2^53. The recorder now also records each owned piece's stat rolls at every enchant level, so the gear panel's menus render in the preview and the tests.
+- Phase 2: 53 tests in Vitest browser mode (Chromium via Playwright), about 11 s: every screen at 1280×800 and 1920×1080 and in French, each with the generic layout checks, no console errors or warnings, and a screenshot; and one regression test per reported bug.
+- CI: the UI tests run on the Linux runner; `pnpm check` runs them too.
+
+Each regression test was checked by putting its bug back and seeing it fail: #1 (focus ring over the selection ring), #2 (picked list growing), #3 (a cost line vanishing at the cap), #7 (over-cap label), #8 (wearer missing from the menu), #9 (ScrollArea's table box). #5's exact cause cannot recur since the panels moved into ScrollArea; the collapse check was proven with a fixed-height column instead. #6's cause (a scrollbar taking width) cannot recur with Radix's overlay scrollbars; its test still guards the card's size and place. #4 is covered by the Rust tests.
+
+Found by the new tests: the add-items dialog nested a button (the Radix checkbox) inside each row's button, which is invalid HTML and made React warn; the checkbox is now drawn.
+
+Not done yet: device scale 1.5 runs, scanning open menus on every screen (only the gear stat menu is opened today), screenshot diffs uploaded from CI (needs `actions/upload-artifact` added to `actions.lock`), and phases 3–6.

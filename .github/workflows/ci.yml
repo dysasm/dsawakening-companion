@@ -76,6 +76,14 @@ jobs:
       - name: Test the UI
         if: runner.os == 'Linux'
         run: pnpm test
+      # The screens in headless Chromium against the synthetic save; the
+      # committed screenshots are Linux ones (see docs/development.md).
+      - name: Install Chromium for the UI tests
+        if: runner.os == 'Linux'
+        run: pnpm --filter @dsa/desktop exec playwright install --with-deps chromium
+      - name: UI tests
+        if: runner.os == 'Linux'
+        run: pnpm test:ui
       # The desktop crate embeds apps/desktop/dist at compile time, so the UI
       # is built before Clippy and the tests on both systems.
       - name: Build the UI

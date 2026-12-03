@@ -8,5 +8,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['test/**/*.test.ts'],
+    // The UI tests run in a browser: vitest.ui.config.ts.
+    exclude: ['test/ui/**'],
   },
 });

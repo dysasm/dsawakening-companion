@@ -123,7 +123,6 @@ pub fn write_test_save(directory: &Path) -> Result<PathBuf> {
                     .find(|&cid| Some(cid) != costume.hero)?;
                 Some((costume.dbid.parse::<i64>().ok()?, other))
             });
-        drop(game);
         session.write()?;
     }
 
@@ -475,7 +474,6 @@ mod tests {
         assert!(!game.karma().expect("karma").is_empty());
         assert!(!game.costumes().expect("costumes").is_empty());
         assert!(!game.mounts().expect("familiars").is_empty());
-        drop(game);
         // Pages are encrypted with random IVs and keep stale bytes in their
         // free space, so the rows are compared.
         let first = rows(&path, &directory.join("first.db"));
