@@ -7124,7 +7124,7 @@
     "90002": {
       "category": "TUTORIAL",
       "saveCategory": 12,
-      "nameEn": "Basic Controls: Rolling &amp; Jumping",
+      "nameEn": "Basic Controls: Rolling & Jumping",
       "nameFr": "Contrôles de base : explication des roulades et des sauts",
       "requires": [],
       "autoAccept": false,
@@ -7311,7 +7311,7 @@
     "90015": {
       "category": "TUTORIAL",
       "saveCategory": 12,
-      "nameEn": "Rolling &amp; Dash Tutorial",
+      "nameEn": "Rolling & Dash Tutorial",
       "nameFr": "Tutoriel sur les roulades et les dashs",
       "requires": [],
       "autoAccept": false,

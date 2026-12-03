@@ -179,7 +179,10 @@ export function QuestsScreen() {
           setPage(0);
         }}
       >
-        <TabsList variant="line" className="h-auto w-full flex-wrap justify-start gap-x-4 border-b pb-0">
+        <TabsList
+          variant="line"
+          className="w-full flex-wrap justify-start gap-x-4 gap-y-2 border-b pb-0 group-data-horizontal/tabs:h-auto"
+        >
           {stats.tabs.map((tab) => (
             <TabsTrigger key={tab.key} value={tab.key} className="flex-none gap-1.5 rounded-none pb-2.5 after:bg-brand">
               <span>{tab.label}</span>

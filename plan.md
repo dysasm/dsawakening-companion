@@ -42,6 +42,8 @@ In one working session the user reported nine UI bugs, each found by eye after a
 | 9   | Gear side panel cut off on the right (Radix ScrollArea's `display: table` grew to a long stat name)     | Overflow / sizing            | Layout invariant: nothing inside a side panel extends past its column             |
 | 10  | Break through offered below the level cap (Lv. 2 / 20 could break through)                              | Wrong game rule (core + UI)  | Rust test and behaviour test: button disabled below the cap                       |
 | 11  | Icons slow to appear on every screen switch (all drawn from one 4096×2944 sprite, re-decoded each time) | Performance / asset shape    | Behaviour test: no screen draws from the sheet; each icon is its own ≤128 px file |
+| 12  | Quest category tabs wrap onto a second row that overlaps the search field                               | Layout (fixed-height list)   | Behaviour test at 1000 px: tabs stay inside the list, list above the search       |
+| 13  | Quest names show "&amp;amp;" instead of "&"                                                             | Data (entity not decoded)    | Rust test: no XML entity in growth.json; behaviour test on the quest name         |
 
 Every one of them is mechanical to detect.
 Six of nine are layout problems that unit tests cannot see and a click-only end-to-end test also misses unless it asserts geometry.
