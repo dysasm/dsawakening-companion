@@ -80,7 +80,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_value(game.stackable_catalog())?,
     );
     fixture.insert("teams_get", serde_json::to_value(game.teams()?)?);
-    fixture.insert("equipment_get", serde_json::to_value(game.equipment()?)?);
+    let equipment = game.equipment()?;
+    // The stat rows each owned piece can roll, at every enchant level, keyed
+    // `cid:enchant` as the preview looks them up.
+    let mut rolls = serde_json::Map::new();
+    let data = dsa_core::gamedata::GameData::shared();
+    for piece in &equipment {
+        let max = dsa_core::gamedata::enchant_table(data, piece.cid).map_or(0, |(max, _)| max);
+        for enchant in 0..=max {
+            rolls.insert(
+                format!("{}:{enchant}", piece.cid),
+                serde_json::to_value(dsa_core::gamedata::roll_choices(data, piece.cid, enchant))?,
+            );
+        }
+    }
+    fixture.insert("equipment_roll_choices", Value::Object(rolls));
+    fixture.insert("equipment_get", serde_json::to_value(&equipment)?);
     fixture.insert("gems_get", serde_json::to_value(game.gems()?)?);
     fixture.insert("karma_get", serde_json::to_value(game.karma()?)?);
     fixture.insert("costumes_get", serde_json::to_value(game.costumes()?)?);

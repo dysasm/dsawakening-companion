@@ -1,0 +1,205 @@
+// One test per UI bug the user reported (plan.md, section 2). Each fails on
+// the code that had the bug.
+import { afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import type { Skill } from '@/lib/types';
+import { goTo, problems, settle, startApp, until } from './harness';
+import { layoutProblems, rects } from './layout';
+
+let app: Awaited<ReturnType<typeof startApp>>;
+
+beforeAll(async () => {
+  app = await startApp();
+});
+
+afterEach(() => {
+  expect(problems.splice(0)).toEqual([]);
+});
+
+/** The tiles of the screen's grid, in order. */
+function tiles(): HTMLButtonElement[] {
+  return [...document.querySelectorAll<HTMLButtonElement>('#app button[aria-pressed]')].filter(
+    (button) => !button.closest('[role="dialog"]'),
+  );
+}
+
+/** The detail panel beside the grid. */
+function panel(): HTMLElement {
+  const aside = document.querySelector<HTMLElement>('#app aside');
+  if (!aside) throw new Error('no detail panel');
+  return aside;
+}
+
+async function click(element: Element | null | undefined, modifiers: Array<'Shift' | 'Control'> = []): Promise<void> {
+  if (!element) throw new Error('nothing to click');
+  await page.elementLocator(element).click({ modifiers });
+  await settle();
+}
+
+describe('equipment', () => {
+  test('#1 a Shift-click selects the range and every selected tile shows the selection ring', async () => {
+    await goTo('equipment');
+    const grid = tiles();
+    await click(grid[0]);
+    await click(grid[4], ['Shift']);
+    const selected = tiles().slice(0, 5);
+    expect(selected.map((tile) => tile.getAttribute('aria-pressed'))).toEqual(Array(5).fill('true'));
+    // In Chromium a Shift-click leaves the clicked tile with keyboard-style
+    // focus; Playwright's click does not, so the test tabs onto it. Its ring
+    // must still be the selection's.
+    const [, , , fourth, fifth] = selected;
+    if (!fourth || !fifth) throw new Error('fewer than five tiles');
+    fourth.focus();
+    await userEvent.keyboard('{Tab}');
+    await settle();
+    expect(document.activeElement).toBe(fifth);
+    expect(fifth.matches(':focus-visible')).toBe(true);
+    // A focused tile's ring may be thicker, but it keeps the selection's colour.
+    const ringColour = (tile: Element) =>
+      getComputedStyle(tile)
+        .boxShadow.split(/,(?![^(]*\))/)
+        .map((shadow) => shadow.trim())
+        .find((shadow) => !shadow.startsWith('rgba(0, 0, 0, 0)'))
+        ?.replace(/\s+[\d.]+px.*$/, '');
+    const colours = selected.map(ringColour);
+    expect(new Set(colours).size, colours.join('\n')).toBe(1);
+    expect(colours[0]).toBeTruthy();
+    await click(tiles()[0]);
+  });
+
+  test('#5 #9 the gear panel keeps its card and its column with the longest stat names', async () => {
+    await goTo('equipment');
+    // The first piece of each grade carries the longest stat names there are.
+    await click(tiles()[0]);
+    await until(() => panel().querySelectorAll('[data-slot="select-trigger"]').length > 0, 'the stat menus');
+    expect(layoutProblems()).toEqual([]);
+  });
+
+  test('#9 an open stat menu fits the window', async () => {
+    await goTo('equipment');
+    await click(tiles()[0]);
+    const trigger = panel().querySelector('[data-slot="select-trigger"]');
+    if (!trigger) throw new Error('no stat menu');
+    await click(trigger);
+    await until(() => document.querySelector('[role="listbox"]') !== null, 'the menu to open');
+    const menu = document.querySelector('[role="listbox"]');
+    const rect = menu?.getBoundingClientRect();
+    expect(rect && rect.right <= window.innerWidth && rect.left >= 0).toBe(true);
+    expect(layoutProblems()).toEqual([]);
+    await userEvent.keyboard('{Escape}');
+    await settle();
+  });
+
+  test('#6 switching pieces does not move or resize the card', async () => {
+    await goTo('equipment');
+    // The panel's content grows with a piece's sub stats; its box and its card may not move.
+    const card = () => panel().firstElementChild;
+    const box = () => panel().closest('[data-slot="scroll-area"]');
+    await click(tiles()[0]);
+    const frame = () => box()?.parentElement;
+    const before = rects({ box: box(), card: card() }, frame());
+    for (const index of [1, 7, 13, 2]) {
+      await click(tiles()[index]);
+      expect(rects({ box: box(), card: card() }, frame())).toEqual(before);
+    }
+  });
+});
+
+describe('inventory', () => {
+  test('#2 picking items keeps the add dialog and its buttons in place', async () => {
+    await goTo('inventory');
+    const open = [...document.querySelectorAll('#app button')].find(
+      (button) => button.textContent?.trim() === 'Add item',
+    );
+    if (!open) throw new Error('no Add item button');
+    await click(open);
+    await until(() => document.querySelectorAll('[role="dialog"] button[aria-pressed]').length > 4, 'the catalog');
+    const dialog = document.querySelector('[role="dialog"]');
+    const buttons = () =>
+      Object.fromEntries(
+        [...(dialog?.querySelectorAll('button:not([aria-pressed])') ?? [])]
+          .filter((button) => button.textContent?.trim())
+          .map((button, index) => [`button ${index}`, button]),
+      );
+    const before = rects({ dialog, ...buttons() });
+    for (let index = 0; index < 4; index += 1) {
+      const options = document.querySelectorAll('[role="dialog"] button[aria-pressed]');
+      await click(options[index], index === 0 ? [] : ['Control']);
+      expect(rects({ dialog, ...buttons() })).toEqual(before);
+    }
+    expect(layoutProblems()).toEqual([]);
+    await userEvent.keyboard('{Escape}');
+    await settle();
+  });
+});
+
+describe('heroes', () => {
+  test('#3 a skill reaching its cap keeps its buttons where they were', async () => {
+    const { useApp } = app;
+    await goTo('characters');
+    const hero = useApp
+      .getState()
+      .characters.find((character) => character.joined && character.level < character.limits.level);
+    if (!hero) throw new Error('no hero below the level cap');
+    await useApp.getState().selectCharacter(hero.cid);
+    useApp.getState().setHeroTab('skills');
+    await goTo('characters');
+    const skills = useApp.getState().skills;
+    const chosen = skills.find((skill) => skill.editable);
+    if (!chosen) throw new Error('no editable skill');
+    // The panel shows the first skill: put the chosen one there, then change only its level.
+    const withLevel = (level: number) =>
+      useApp.setState({
+        skills: [{ ...chosen, level, saved: true }, ...skills.filter((skill: Skill) => skill !== chosen)],
+      });
+    withLevel(1);
+    await settle();
+    const controls = () => {
+      const aside = [...document.querySelectorAll('#app aside')].at(-1) ?? null;
+      const buttons = [...(aside?.querySelectorAll('button') ?? [])];
+      return {
+        lower: buttons.find((button) => button.textContent?.startsWith('Lower')) ?? null,
+        raise: buttons.find((button) => button.textContent?.startsWith('Raise')) ?? null,
+        max: buttons.find((button) => button.textContent?.startsWith('Max')) ?? null,
+      };
+    };
+    const cap = Number(controls().max?.textContent?.replace(/\D/g, ''));
+    expect(cap).toBeGreaterThan(1);
+    const before = rects(controls());
+    for (const level of [2, cap - 1, cap]) {
+      withLevel(level);
+      await settle();
+      expect(rects(controls())).toEqual(before);
+    }
+  });
+});
+
+describe('karma', () => {
+  test('#7 a karma above its level cap says so', async () => {
+    await goTo('karma');
+    const labels: string[] = [];
+    for (const tile of tiles()) {
+      await click(tile);
+      const button = [...panel().querySelectorAll('button')].find((each) => /level cap/.test(each.textContent ?? ''));
+      labels.push(button?.textContent?.trim() ?? '');
+    }
+    expect(labels.some((label) => label.startsWith('Above the level cap'))).toBe(true);
+  });
+});
+
+describe('costumes', () => {
+  test('#8 a costume worn by another hero shows that hero, not "Not worn"', async () => {
+    await goTo('costumes');
+    const worn = tiles().filter((tile) => tile.textContent?.includes('Worn'));
+    expect(worn.length).toBeGreaterThan(0);
+    for (const tile of worn) {
+      await click(tile);
+      const wearer = panel().querySelector('[aria-label="Costume wearer"]');
+      expect(wearer, 'the wearer menu').not.toBeNull();
+      // The menu shows the hero wearing it: not "Not worn", and not blank.
+      const shown = wearer?.textContent?.trim() ?? '';
+      expect(shown).not.toBe('');
+      expect(shown).not.toBe('Not worn');
+    }
+  });
+});
