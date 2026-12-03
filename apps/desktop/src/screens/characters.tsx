@@ -44,6 +44,8 @@ import {
   MAX_POINTS,
   MAX_SOLDIER_GRADE,
   MAX_TRANSCEND_TOTAL,
+  breakthroughBlock,
+  breakthroughMax,
   breakthroughSummary,
   skillLimit,
 } from '@/lib/limits';
@@ -459,12 +461,16 @@ function HeroGrowthActions({ character, busy }: { character: Character; busy: bo
   const maxCharacter = useApp((state) => state.maxCharacter);
   const limits = character.limits;
   const next = character.ascend + 1;
-  const canBreak = next <= limits.ascend;
-  const breakTitle = canBreak
-    ? `Breakthrough ${next}: level cap ${20 + 10 * next}, higher skill caps`
-    : character.ascend >= limits.maxStage
+  const block = breakthroughBlock(limits, character.level, character.ascend);
+  const canBreak = block === null;
+  const breakTitle =
+    block === 'done'
       ? 'Every breakthrough is done'
-      : `The Mercenary Corps grade unlocks breakthroughs up to ${limits.ascend}; promoting the corps (its exam quests) opens breakthrough ${next}`;
+      : block === 'grade'
+        ? `The Mercenary Corps grade unlocks breakthroughs up to ${limits.ascend}; promoting the corps (its exam quests) opens breakthrough ${next}`
+        : block === 'level'
+          ? `Breakthrough ${next} needs level ${limits.level}, the cap of the current stage: raise the level or use Max out first`
+          : `Breakthrough ${next}: level cap ${20 + 10 * next}, higher skill caps`;
   return (
     <div className="flex gap-2">
       <Tooltip>
@@ -513,7 +519,17 @@ function HeroInformation({ character, busy, language }: { character: Character; 
   }> = [
     { label: 'Level', field: 'level', value: character.level, min: 1, max: limits.level, step: true },
     { label: 'EXP', field: 'exp', value: character.exp, min: limits.expMin, max: limits.exp, note: 'running total' },
-    { label: 'Breakthrough', field: 'ascend', value: character.ascend, max: limits.ascend, step: true },
+    {
+      label: 'Breakthrough',
+      field: 'ascend',
+      value: character.ascend,
+      max: breakthroughMax(limits, character.level, character.ascend),
+      note:
+        breakthroughBlock(limits, character.level, character.ascend) === 'level'
+          ? `next at level ${limits.level}`
+          : undefined,
+      step: true,
+    },
     { label: 'Transcend', field: 'transcend', value: character.transcend, max: limits.transcend, step: true },
     { label: 'Transcend total', field: 'transcendTotal', value: character.transcendTotal, max: MAX_TRANSCEND_TOTAL },
     { label: 'HP', field: 'hp', value: character.hp, max: MAX_CHARACTER_HP, note: 'current health' },

@@ -190,6 +190,29 @@ describe('heroes', () => {
   });
 });
 
+describe('breakthrough', () => {
+  test('#10 a hero breaks through only at the level cap of its stage', async () => {
+    const { useApp } = app;
+    await goTo('characters');
+    const heroes = useApp.getState().characters.filter((hero) => hero.joined && hero.ascend < hero.limits.ascend);
+    const below = heroes.find((hero) => hero.level < hero.limits.level);
+    const atCap = heroes.find((hero) => hero.level >= hero.limits.level);
+    if (!below || !atCap) throw new Error('the save needs a hero below the cap and one at it');
+    const button = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('#app button')].find(
+        (each) => each.textContent?.trim() === 'Break through',
+      );
+    for (const [hero, enabled] of [
+      [below, false],
+      [atCap, true],
+    ] as const) {
+      await useApp.getState().selectCharacter(hero.cid);
+      await settle();
+      expect(button()?.disabled, `Lv. ${hero.level} / ${hero.limits.level}`).toBe(!enabled);
+    }
+  });
+});
+
 describe('karma', () => {
   test('#7 a karma above its level cap says so', async () => {
     await goTo('karma');
