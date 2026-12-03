@@ -18,6 +18,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import * as api from '@/lib/api';
 import { gameText, uiText, useGameUi } from '@/lib/game';
+import { breakthroughBlock, breakthroughMax } from '@/lib/limits';
 import { compareDbid, formatNumber, itemName, useApp } from '@/lib/store';
 import type { Character, Item, Karma } from '@/lib/types';
 
@@ -335,12 +336,15 @@ function KarmaDetail({
   }
 
   const nextStage = entry.ascend + 1;
+  const block = breakthroughBlock(limits, entry.level, entry.ascend);
   const breakNote =
-    entry.ascend >= limits.maxStage
+    block === 'done'
       ? 'Every breakthrough is done.'
-      : nextStage > limits.ascend
+      : block === 'grade'
         ? `The Mercenary Corps grade unlocks breakthroughs up to ${limits.ascend}; promoting the corps opens the next.`
-        : `Breakthrough ${nextStage} raises the level cap to ${20 + 10 * nextStage}.`;
+        : block === 'level'
+          ? `Breakthrough ${nextStage} needs level ${limits.level}, the cap of the current stage.`
+          : `Breakthrough ${nextStage} raises the level cap to ${20 + 10 * nextStage}.`;
   const traitLabel = entry.traitInfo
     ? language === 'fr'
       ? entry.traitInfo.nameFr || entry.traitInfo.nameEn
@@ -390,7 +394,7 @@ function KarmaDetail({
             <StepperField
               value={entry.ascend}
               onCommit={change('ascend')}
-              max={Math.max(limits.ascend, entry.ascend)}
+              max={breakthroughMax(limits, entry.level, entry.ascend)}
               disabled={busy}
               ariaLabel="Karma breakthrough"
             />

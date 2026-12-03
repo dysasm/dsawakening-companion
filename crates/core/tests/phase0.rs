@@ -1079,7 +1079,7 @@ fn growth_caps_follow_each_rows_own_breakthrough() {
 
     // Two heroes on the same grade-3 save get different caps.
     game.set_character(10_001, "ascend", 0).expect("ascend 0");
-    game.set_character(10_002, "ascend", 2).expect("ascend 2");
+    break_through_to(&mut game, 10_002, 2);
     let low = character(&game, 10_001).limits;
     let high = character(&game, 10_002).limits;
     assert_eq!((low.stage, low.level, low.skill_low), (0, 20, 3));
@@ -1088,7 +1088,7 @@ fn growth_caps_follow_each_rows_own_breakthrough() {
     assert!(game.set_skill(10_001, 1, 4).is_err());
 
     // Raising the hero's own breakthrough raises its caps.
-    game.set_character(10_001, "ascend", 2).expect("ascend 2");
+    break_through_to(&mut game, 10_001, 2);
     let raised = character(&game, 10_001).limits;
     assert_eq!(
         (raised.level, raised.skill_low, raised.skill_mid),
@@ -1122,7 +1122,12 @@ fn growth_caps_follow_each_rows_own_breakthrough() {
         (0, karma_start(20), 2)
     );
     assert!(game.set_karma(KARMA, "exp", karma_start(20) + 1).is_err());
-    game.set_karma(KARMA, "ascend", 2).expect("karma ascend 2");
+    for stage in 1..=2 {
+        game.set_karma(KARMA, "exp", karma_start(10 + 10 * stage))
+            .expect("karma at the level cap");
+        game.set_karma(KARMA, "ascend", stage)
+            .expect("karma breakthrough");
+    }
     assert_eq!(karma(&game).limits.exp, karma_start(40));
     assert!(game.set_karma(KARMA, "ascend", 3).is_err());
     game.set_karma(KARMA, "exp", karma_start(35))
@@ -1135,6 +1140,62 @@ fn growth_caps_follow_each_rows_own_breakthrough() {
     game.set_karma(KARMA, "exp", 0).expect("lower the EXP");
     game.set_karma(KARMA, "ascend", 0)
         .expect("then the breakthrough");
+}
+
+#[test]
+fn a_breakthrough_needs_the_level_cap_of_the_current_stage() {
+    // In the game a hero breaks through only at its level cap: level 20 for
+    // the first, then 30, 40 and so on, one stage at a time. Karma alike.
+    let path = fixture_with_grade("breakthrough-at-cap", 3);
+    let mut session = SaveSession::open(&path).expect("open");
+    let mut game = Game::new(&mut session, Catalog::shared());
+    game.set_character(10_001, "level", 2).expect("level 2");
+    game.set_character(10_001, "ascend", 0).expect("ascend 0");
+    let error = game
+        .set_character(10_001, "ascend", 1)
+        .expect_err("level 2 is below the cap of 20");
+    assert!(error.to_string().contains("level 20"), "{error}");
+    game.set_character(10_001, "level", 20).expect("level 20");
+    assert!(
+        game.set_character(10_001, "ascend", 2).is_err(),
+        "one stage at a time"
+    );
+    game.set_character(10_001, "ascend", 1)
+        .expect("breakthrough 1 at level 20");
+    assert!(
+        game.set_character(10_001, "ascend", 2).is_err(),
+        "level 20 is below breakthrough 1's cap of 30"
+    );
+    game.set_character(10_001, "level", 30).expect("level 30");
+    game.set_character(10_001, "ascend", 2)
+        .expect("breakthrough 2 at level 30");
+
+    game.set_karma(KARMA, "exp", karma_start(19))
+        .expect("karma 19");
+    game.set_karma(KARMA, "ascend", 0).expect("karma ascend 0");
+    let error = game
+        .set_karma(KARMA, "ascend", 1)
+        .expect_err("karma level 19 is below the cap of 20");
+    assert!(error.to_string().contains("level 20"), "{error}");
+    game.set_karma(KARMA, "exp", karma_start(20))
+        .expect("karma 20");
+    assert!(
+        game.set_karma(KARMA, "ascend", 2).is_err(),
+        "one stage at a time"
+    );
+    game.set_karma(KARMA, "ascend", 1)
+        .expect("karma breakthrough 1 at level 20");
+}
+
+/// Breaks a hero through stage by stage up to `stage`, as the game does: each
+/// at the current stage's level cap.
+fn break_through_to(game: &mut Game<'_>, cid: i64, stage: i64) {
+    for next in character(game, cid).ascend + 1..=stage {
+        game.set_character(cid, "level", 10 + 10 * next)
+            .expect("the level cap");
+        game.set_character(cid, "ascend", next)
+            .expect("the breakthrough");
+    }
 }
 
 fn stack_count(game: &Game<'_>, cid: i64) -> i64 {

@@ -40,6 +40,7 @@ In one working session the user reported nine UI bugs, each found by eye after a
 | 7   | Karma at level 70 with cap 20 labelled "At the level cap"                                           | Wrong copy for an edge state | Behaviour test on fixture data with an over-cap item                          |
 | 8   | Costume worn by another hero shown as "Not worn"                                                    | Data-to-UI mapping           | Behaviour test: tile label and panel select agree                             |
 | 9   | Gear side panel cut off on the right (Radix ScrollArea's `display: table` grew to a long stat name) | Overflow / sizing            | Layout invariant: nothing inside a side panel extends past its column         |
+| 10  | Break through offered below the level cap (Lv. 2 / 20 could break through)                          | Wrong game rule (core + UI)  | Rust test and behaviour test: button disabled below the cap                   |
 
 Every one of them is mechanical to detect.
 Six of nine are layout problems that unit tests cannot see and a click-only end-to-end test also misses unless it asserts geometry.

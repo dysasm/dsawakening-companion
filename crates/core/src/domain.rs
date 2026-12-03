@@ -1584,6 +1584,10 @@ impl<'a> Game<'a> {
             };
             return Err(Error::invalid(message));
         }
+        if field == "ascend" && value > current {
+            // The game breaks through one stage at a time, at the level cap.
+            breakthrough_ready(level, current, value)?;
+        }
         if field == "ascend" && value < current {
             let growth = Growth::shared();
             let needed = growth.stage_for_level(level);
@@ -2720,6 +2724,14 @@ impl<'a> Game<'a> {
             return Ok(());
         }
         // Karma has no level column; its level comes from its EXP.
+        if field == "ascend" && value > current {
+            let growth = Growth::shared();
+            breakthrough_ready(
+                growth::level_for_exp(growth.karma_exp(cid), exp),
+                current,
+                value,
+            )?;
+        }
         if field == "ascend" && value < current {
             let growth = Growth::shared();
             let level = growth::level_for_exp(growth.karma_exp(cid), exp);
@@ -3698,6 +3710,25 @@ pub struct GrowthLimits {
 pub struct MaxedHero {
     pub level: i64,
     pub skills_raised: i64,
+}
+
+/// Whether a hero or karma at `level` may break through from stage `current`
+/// to `value`: the game allows one stage at a time, once the level reaches the
+/// current stage's cap (20, then 30, 40 and so on).
+fn breakthrough_ready(level: i64, current: i64, value: i64) -> Result<()> {
+    if value > current + 1 {
+        return Err(Error::invalid(format!(
+            "break through one stage at a time: {} comes before {value}",
+            current + 1
+        )));
+    }
+    let cap = Growth::shared().level_cap(current);
+    if level < cap {
+        return Err(Error::invalid(format!(
+            "breakthrough {value} needs level {cap}; raise the level first"
+        )));
+    }
+    Ok(())
 }
 
 fn hero_limits(level: i64, exp: i64, ascend: i64, grade: i64) -> GrowthLimits {

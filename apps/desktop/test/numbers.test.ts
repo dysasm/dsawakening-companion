@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_CURRENCY,
   MAX_CURRENCY_SAFETY,
+  breakthroughBlock,
+  breakthroughMax,
   breakthroughSummary,
   currencyLimit,
   isFillableStackKind,
@@ -134,5 +136,28 @@ describe('isFillableStackKind', () => {
     expect(isFillableStackKind('ACHIEVEMENT_POINT')).toBe(false);
     expect(isFillableStackKind('CHARACTER_MASTER_SOUL')).toBe(false);
     expect(isFillableStackKind('GEM')).toBe(false);
+  });
+});
+
+describe('breakthroughBlock', () => {
+  const limits: GrowthLimits = {
+    stage: 0,
+    ascend: 2,
+    maxStage: 5,
+    level: 20,
+    expMin: 0,
+    exp: 0,
+    transcend: 0,
+    skillLow: 3,
+    skillMid: 3,
+    skillSpecial: 1,
+  };
+  it('opens the next stage only at the level cap, within the grade', () => {
+    expect(breakthroughBlock(limits, 2, 0)).toBe('level');
+    expect(breakthroughMax(limits, 2, 0)).toBe(0);
+    expect(breakthroughBlock(limits, 20, 0)).toBeNull();
+    expect(breakthroughMax(limits, 20, 0)).toBe(1);
+    expect(breakthroughBlock({ ...limits, stage: 2, level: 40 }, 40, 2)).toBe('grade');
+    expect(breakthroughBlock({ ...limits, ascend: 5, stage: 5, level: 70 }, 70, 5)).toBe('done');
   });
 });

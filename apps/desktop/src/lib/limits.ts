@@ -9,6 +9,27 @@ export function breakthroughSummary(limits: GrowthLimits, ascend: number): strin
   return ascend > limits.ascend ? `${summary} · ASCEND ${ascend} is above this grade's limit` : summary;
 }
 
+/** Why the next breakthrough is not open, or null when it is. */
+export type BreakthroughBlock = 'done' | 'grade' | 'level';
+
+/**
+ * Whether a hero or karma may break through to the next stage. As in the
+ * game, it goes one stage at a time and only at the current stage's level cap
+ * (20, then 30, 40…), and the Mercenary Corps grade bounds the stages. The
+ * Rust core enforces the same rule; this only lets the UI say so first.
+ */
+export function breakthroughBlock(limits: GrowthLimits, level: number, ascend: number): BreakthroughBlock | null {
+  if (ascend >= limits.maxStage) return 'done';
+  if (ascend + 1 > limits.ascend) return 'grade';
+  if (level < limits.level) return 'level';
+  return null;
+}
+
+/** The highest breakthrough a stepper may offer now: the next one when open. */
+export function breakthroughMax(limits: GrowthLimits, level: number, ascend: number): number {
+  return breakthroughBlock(limits, level, ascend) === null ? ascend + 1 : ascend;
+}
+
 export const MAX_CHARACTER_HP = 22_229;
 export const MAX_ENCHANT = 15;
 export const MAX_EQUIP_EXP = 90_000;
