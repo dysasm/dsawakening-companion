@@ -324,8 +324,9 @@ export async function costumeCatalog(): Promise<CatalogEntry[]> {
   return invoke<CatalogEntry[]>('costume_catalog');
 }
 
-export async function unlockCostume(cid: number): Promise<boolean> {
-  return invoke<boolean>('costume_unlock', { cid });
+/** Unlocks the listed costumes the save lacks, in one edit; returns how many were added. */
+export async function unlockCostumes(cids: number[]): Promise<number> {
+  return invoke<number>('costume_unlock', { cids });
 }
 
 export async function equipCostume(dbid: string, characterCid: number): Promise<void> {
@@ -364,8 +365,9 @@ export async function completeQuest(questId: number): Promise<QuestCompletion> {
   return invoke<QuestCompletion>('quest_complete', { questId });
 }
 
-export async function unlockMount(cid: number): Promise<boolean> {
-  return invoke<boolean>('mount_unlock', { cid });
+/** Unlocks the listed familiars the save lacks, in one edit; returns how many were added. */
+export async function unlockMounts(cids: number[]): Promise<number> {
+  return invoke<number>('mount_unlock', { cids });
 }
 
 export async function equipMount(characterCid: number, dbid: string): Promise<void> {

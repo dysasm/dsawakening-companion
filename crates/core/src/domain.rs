@@ -2672,11 +2672,26 @@ impl<'a> Game<'a> {
     }
 
     pub fn unlock_costume(&mut self, cid: i64) -> Result<bool> {
-        if self.catalog.lookup(cid).category != "costume" {
-            return Err(Error::invalid(format!("CID {cid} is not a costume")));
+        Ok(self.unlock_costumes(&[cid])? == 1)
+    }
+
+    /// Unlocks every costume listed that the save does not own yet, in one
+    /// transaction. Returns how many it added.
+    pub fn unlock_costumes(&mut self, cids: &[i64]) -> Result<i64> {
+        for &cid in cids {
+            if self.catalog.lookup(cid).category != "costume" {
+                return Err(Error::invalid(format!("CID {cid} is not a costume")));
+            }
         }
-        let added = self.add_costume(cid)?;
-        if added {
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut added = 0;
+        for &cid in cids {
+            if self.add_costume(cid)? {
+                added += 1;
+            }
+        }
+        transaction.commit()?;
+        if added > 0 {
             self.touch();
         }
         Ok(added)
@@ -2770,9 +2785,33 @@ impl<'a> Game<'a> {
     }
 
     pub fn unlock_mount(&mut self, cid: i64) -> Result<bool> {
-        if self.catalog.lookup(cid).category != "mount" {
-            return Err(Error::invalid(format!("CID {cid} is not a mount")));
+        Ok(self.unlock_mounts(&[cid])? == 1)
+    }
+
+    /// Unlocks every familiar listed that the save does not own yet, in one
+    /// transaction. Returns how many it added.
+    pub fn unlock_mounts(&mut self, cids: &[i64]) -> Result<i64> {
+        for &cid in cids {
+            if self.catalog.lookup(cid).category != "mount" {
+                return Err(Error::invalid(format!("CID {cid} is not a mount")));
+            }
         }
+        let transaction = self.conn().unchecked_transaction()?;
+        let mut added = 0;
+        for &cid in cids {
+            if self.add_mount(cid)? {
+                added += 1;
+            }
+        }
+        transaction.commit()?;
+        if added > 0 {
+            self.touch();
+        }
+        Ok(added)
+    }
+
+    /// Adds a familiar row unless the save already owns the familiar.
+    fn add_mount(&self, cid: i64) -> Result<bool> {
         let exists: i64 = self.conn().query_row(
             "SELECT count(*) FROM tb_vehicle WHERE USER_DBID=? AND VEHICLE_CID=?",
             params![self.user_id, cid],
@@ -2787,7 +2826,6 @@ impl<'a> Game<'a> {
              VALUES (?,?,?,CAST(strftime('%s','now','localtime') AS INTEGER))",
             params![next, self.user_id, cid],
         )?;
-        self.touch();
         Ok(true)
     }
 

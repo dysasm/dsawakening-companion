@@ -83,6 +83,7 @@ export function CollectionTile({
   label,
   title,
   dim,
+  muted,
   corner,
   onClick,
 }: {
@@ -92,6 +93,8 @@ export function CollectionTile({
   label: ReactNode;
   title: string;
   dim?: boolean;
+  /** Not owned yet: drawn in grey. */
+  muted?: boolean;
   corner?: ReactNode;
   onClick: (event: MouseEvent) => void;
 }) {
@@ -109,6 +112,7 @@ export function CollectionTile({
         active
           ? 'ring-2 ring-brand focus-visible:ring-3'
           : 'hover:brightness-110 focus-visible:ring-3 focus-visible:ring-ring/50',
+        muted && 'opacity-55 grayscale',
       )}
     >
       {corner && <div className="absolute top-1 left-1 z-10">{corner}</div>}

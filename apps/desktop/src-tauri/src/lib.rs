@@ -696,8 +696,8 @@ fn costume_catalog(state: State<'_, AppState>) -> CommandResult<Vec<CatalogEntry
 }
 
 #[tauri::command]
-fn costume_unlock(state: State<'_, AppState>, cid: i64) -> CommandResult<bool> {
-    game(&state, |game| game.unlock_costume(cid))
+fn costume_unlock(state: State<'_, AppState>, cids: Vec<i64>) -> CommandResult<i64> {
+    game(&state, |game| game.unlock_costumes(&cids))
 }
 
 #[tauri::command]
@@ -721,8 +721,8 @@ fn mount_catalog(state: State<'_, AppState>) -> CommandResult<Vec<CatalogEntry>>
 }
 
 #[tauri::command]
-fn mount_unlock(state: State<'_, AppState>, cid: i64) -> CommandResult<bool> {
-    game(&state, |game| game.unlock_mount(cid))
+fn mount_unlock(state: State<'_, AppState>, cids: Vec<i64>) -> CommandResult<i64> {
+    game(&state, |game| game.unlock_mounts(&cids))
 }
 
 #[tauri::command]

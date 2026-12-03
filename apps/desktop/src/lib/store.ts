@@ -198,9 +198,9 @@ export interface AppActions {
   maxKarma(dbids: string[]): Promise<void>;
   maxEquipment(dbids: string[]): Promise<void>;
   equipKarma(characterCid: number, dbid: string): Promise<void>;
-  unlockCostume(cid: number): Promise<void>;
+  unlockCostumes(cids: number[]): Promise<void>;
   equipCostume(dbid: string, characterCid: number): Promise<void>;
-  unlockMount(cid: number): Promise<void>;
+  unlockMounts(cids: number[]): Promise<void>;
   equipMount(characterCid: number, dbid: string): Promise<void>;
   setTitle(id: number, unlocked: boolean): Promise<void>;
   unlockAllTitles(): Promise<void>;
@@ -1181,16 +1181,18 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
-    async unlockCostume(cid) {
+    async unlockCostumes(cids) {
+      if (cids.length === 0) return;
       const added = await attempt(
-        'Unlocking costume',
-        () => api.unlockCostume(cid),
+        cids.length === 1 ? 'Unlocking costume' : `Unlocking ${cids.length} costumes`,
+        () => api.unlockCostumes(cids),
         async () => {
           await get().loadCostumes();
           await get().loadOverview();
         },
       );
-      if (added !== null) toast.success(added ? 'Costume unlocked.' : 'That costume is already owned.');
+      if (added !== null)
+        toast.success(added ? `${added} costume${added === 1 ? '' : 's'} unlocked.` : 'Already owned.');
     },
 
     async equipCostume(dbid, characterCid) {
@@ -1203,16 +1205,18 @@ export const useApp = create<Store>((set, get) => {
       );
     },
 
-    async unlockMount(cid) {
+    async unlockMounts(cids) {
+      if (cids.length === 0) return;
       const added = await attempt(
-        'Unlocking familiar',
-        () => api.unlockMount(cid),
+        cids.length === 1 ? 'Unlocking familiar' : `Unlocking ${cids.length} familiars`,
+        () => api.unlockMounts(cids),
         async () => {
           await get().loadMounts();
           await get().loadOverview();
         },
       );
-      if (added !== null) toast.success(added ? 'Familiar unlocked.' : 'That familiar is already owned.');
+      if (added !== null)
+        toast.success(added ? `${added} familiar${added === 1 ? '' : 's'} unlocked.` : 'Already owned.');
     },
 
     async equipMount(characterCid, dbid) {

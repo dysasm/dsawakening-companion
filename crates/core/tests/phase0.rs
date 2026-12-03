@@ -2053,3 +2053,50 @@ fn karma_and_equipment_are_created_levelled_and_maxed() {
     );
     assert_eq!(game.max_equipment(&[dbid]).expect("max again"), 0);
 }
+
+#[test]
+fn costumes_and_familiars_unlock_in_one_batch() {
+    // The shared fixture's tb_costume is a stub; this test needs the real columns.
+    let path = fixture_from(
+        "unlock-batch",
+        100,
+        1,
+        0,
+        "DROP TABLE tb_costume;
+         CREATE TABLE tb_costume (
+           COSTUME_DBID INTEGER PRIMARY KEY, USER_DBID INTEGER NOT NULL DEFAULT 0,
+           COSTUME_CID INTEGER NOT NULL DEFAULT 0, EQUIP_CHARACTER_CID INTEGER NOT NULL DEFAULT 0,
+           CREATED_DATE INTEGER NOT NULL DEFAULT 0, PARTS_ON INTEGER NOT NULL DEFAULT 0,
+           IS_NEW INTEGER NOT NULL DEFAULT 0
+         );",
+    );
+    let mut session = SaveSession::open(&path).expect("open");
+    let mut game = Game::new(&mut session, Catalog::shared());
+
+    let missing = |entries: Vec<dsa_core::domain::CatalogEntry>| -> Vec<i64> {
+        entries
+            .into_iter()
+            .filter(|entry| !entry.owned)
+            .map(|entry| entry.item.cid)
+            .take(2)
+            .collect()
+    };
+    let costumes = missing(game.costume_catalog().expect("costume catalog"));
+    assert_eq!(costumes.len(), 2);
+    let before = game.costumes().expect("costumes").len();
+    // One CID that is not a costume refuses the whole batch.
+    assert!(game.unlock_costumes(&[costumes[0], 5001]).is_err());
+    assert_eq!(game.costumes().expect("costumes").len(), before);
+    assert_eq!(game.unlock_costumes(&costumes).expect("unlock costumes"), 2);
+    assert_eq!(game.unlock_costumes(&costumes).expect("again"), 0);
+    assert_eq!(game.costumes().expect("costumes").len(), before + 2);
+
+    let mounts = missing(game.mount_catalog().expect("mount catalog"));
+    assert_eq!(mounts.len(), 2);
+    let before = game.mounts().expect("mounts").len();
+    assert!(game.unlock_mounts(&[mounts[0], 5001]).is_err());
+    assert_eq!(game.mounts().expect("mounts").len(), before);
+    assert_eq!(game.unlock_mounts(&mounts).expect("unlock mounts"), 2);
+    assert_eq!(game.unlock_mounts(&mounts).expect("again"), 0);
+    assert_eq!(game.mounts().expect("mounts").len(), before + 2);
+}
