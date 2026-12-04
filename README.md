@@ -91,17 +91,17 @@ A desktop save editor for **DragonSword Awakening**. Open a save slot, change yo
   <tr>
     <td width="33%">
       <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/cooking-dark.png">
+        <img alt="The cookbook: all 1,025 recipes grouped by dish with their ingredients and effects" src="docs/images/cooking-light.png">
+      </picture>
+      <p align="center">Cooking</p>
+    </td>
+    <td width="33%">
+      <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/titles-dark.png">
         <img alt="All 109 titles with their stat bonuses" src="docs/images/titles-light.png">
       </picture>
       <p align="center">Titles</p>
-    </td>
-    <td width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/cooking-dark.png">
-        <img alt="The cookbook: all 1,025 recipes with their ingredients and the effects each dish grants" src="docs/images/cooking-light.png">
-      </picture>
-      <p align="center">Cooking</p>
     </td>
     <td width="33%">
       <picture>
