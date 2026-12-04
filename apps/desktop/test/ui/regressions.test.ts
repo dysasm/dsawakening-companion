@@ -309,3 +309,90 @@ describe('quests', () => {
     await settle();
   });
 });
+
+describe('collection & affordances', () => {
+  test('sidebar places Cooking before Titles in Collection', async () => {
+    await goTo('cooking');
+    const navButtons = [...document.querySelectorAll<HTMLButtonElement>('#app nav button')];
+    const labels = navButtons.map((button) => button.querySelector('span.truncate')?.textContent?.trim() ?? '');
+    const cookingIndex = labels.indexOf('Cooking');
+    const titlesIndex = labels.indexOf('Titles');
+    expect(cookingIndex).toBeGreaterThan(-1);
+    expect(titlesIndex).toBeGreaterThan(-1);
+    expect(cookingIndex).toBeLessThan(titlesIndex);
+  });
+
+  test('cooking groups recipes by dish with a stable detail card', async () => {
+    await goTo('cooking');
+    const grid = tiles();
+    expect(grid.length).toBeGreaterThan(50);
+    const card = () => panel().firstElementChild;
+    const box = () => panel().closest('[data-slot="scroll-area"]');
+    const frame = () => box()?.parentElement;
+    await click(grid[0]);
+    const before = rects({ box: box(), card: card() }, frame());
+    for (const index of [1, 5, 12, 2]) {
+      await click(tiles()[index]);
+      expect(rects({ box: box(), card: card() }, frame())).toEqual(before);
+      expect(layoutProblems()).toEqual([]);
+    }
+    // Expand quality tiers when present and verify no overflow.
+    const tiers = panel().querySelector('[data-slot="collapsible-trigger"]');
+    if (tiers) {
+      await click(tiers);
+      expect(layoutProblems()).toEqual([]);
+      await click(tiers);
+    }
+  });
+
+  test('titles selects rows into a stable detail panel with formatted stat names', async () => {
+    await goTo('titles');
+    const rows = tiles();
+    expect(rows.length).toBeGreaterThan(50);
+    const card = () => panel().firstElementChild;
+    const box = () => panel().closest('[data-slot="scroll-area"]');
+    const frame = () => box()?.parentElement;
+    await click(rows[0]);
+    const before = rects({ box: box(), card: card() }, frame());
+    for (const index of [1, 10, 25]) {
+      await click(tiles()[index]);
+      expect(rects({ box: box(), card: card() }, frame())).toEqual(before);
+      expect(layoutProblems()).toEqual([]);
+    }
+    const text = document.querySelector('#app main')?.textContent ?? '';
+    expect(text).not.toContain('MaxHP');
+    expect(text).not.toContain('Defence');
+    expect(text).not.toContain('_Per');
+  });
+
+  test('clickable controls use pointer cursor while disabled and non-interactive elements do not', async () => {
+    await goTo('cooking');
+    const navButton = document.querySelector<HTMLButtonElement>('#app nav button');
+    const tile = tiles()[0];
+    const toggleSwitch = panel().querySelector<HTMLElement>('[role="switch"]');
+    const selectTrigger = document.querySelector<HTMLElement>('#app [data-slot="select-trigger"]');
+    const disabledHeaderButton = document.querySelector<HTMLButtonElement>('#app main button:disabled');
+    const statCard = document.querySelector<HTMLElement>('#app main [data-slot="card"]');
+
+    expect(navButton && getComputedStyle(navButton).cursor).toBe('pointer');
+    expect(tile && getComputedStyle(tile).cursor).toBe('pointer');
+    expect(toggleSwitch && getComputedStyle(toggleSwitch).cursor).toBe('pointer');
+    expect(selectTrigger && getComputedStyle(selectTrigger).cursor).toBe('pointer');
+    expect(disabledHeaderButton && getComputedStyle(disabledHeaderButton).cursor).not.toBe('pointer');
+    expect(statCard && getComputedStyle(statCard).cursor).not.toBe('pointer');
+
+    // Open a select menu and check its options also advertise clickability.
+    if (!selectTrigger) throw new Error('no tool filter select');
+    await click(selectTrigger);
+    await until(() => document.querySelector('[role="option"]') !== null, 'the select menu to open');
+    const option = document.querySelector<HTMLElement>('[role="option"]');
+    expect(option && getComputedStyle(option).cursor).toBe('pointer');
+    await userEvent.keyboard('{Escape}');
+    await settle();
+
+    // Check tabs on Quests also advertise clickability.
+    await goTo('quests');
+    const tab = document.querySelector<HTMLElement>('#app [role="tab"]');
+    expect(tab && getComputedStyle(tab).cursor).toBe('pointer');
+  });
+});
