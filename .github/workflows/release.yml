@@ -54,17 +54,15 @@ jobs:
             echo "::error::tag $TAG does not match the workspace version $version in Cargo.toml"
             exit 1
           fi
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/setup-node@v7
+      - name: Setup tools
+        uses: jdx/mise-action@v5
+        env:
+          MISE_RUSTUP_HOME: ${{ runner.temp }}/mise/rustup
         with:
-          node-version: 24
-      # The pnpm version is package.json's packageManager.
-      - name: Install the UI's dependencies
-        shell: bash
-        run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile
+          cache: false
+          mise_dir: ${{ runner.temp }}/mise
+      - name: Install UI dependencies
+        run: pnpm install --frozen-lockfile
       # Tauri downloads NSIS and WiX itself; beforeBuildCommand builds the UI.
       # Bash, because PowerShell reads nsis,msi as an array and passes pnpm
       # "nsis msi".
