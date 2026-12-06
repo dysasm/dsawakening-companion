@@ -18,6 +18,8 @@ env:
   # Incremental state is never reused on fresh runners; leaving it out keeps
   # the cached target lean.
   CARGO_INCREMENTAL: "0"
+  # Keep Tauri build-script output inside target/ so mbx restores preserve it.
+  MBX_SHARE_OUT_DIR: "0"
 
 jobs:
   check:
@@ -33,65 +35,57 @@ jobs:
         with:
           lfs: true
           persist-credentials: false
-      # Fails when actions.lock drifts from the workflows or a locked commit no
-      # longer verifies upstream.
-      - name: Verify workflow lockfile
-        if: runner.os == 'Linux'
+      - name: Setup tools
+        uses: jdx/mise-action@v5
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh extension install github/gh-actions-lock --pin v0.4.0
-          gh actions-lock --verify
-      - name: Install Rust
-        shell: bash
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - name: Install WebKitGTK
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-      # Caches the Cargo registry and the dependencies' build output, keyed on
-      # the Rust version and Cargo.lock. mbx, which haul uses, dropped the tauri
-      # crate's core-plugin permission paths on Linux, so the desktop crate's
-      # build script failed with "Permission core:event:default not found".
-      - uses: Swatinem/rust-cache@v2
+          MISE_RUSTUP_HOME: ${{ runner.temp }}/mise/rustup
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      # The pnpm version is package.json's packageManager.
-      - name: Install the UI's dependencies
-        shell: bash
-        run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile
-      - name: Lint
-        if: runner.os == 'Linux'
-        run: pnpm lint
-      - name: Typecheck
-        if: runner.os == 'Linux'
-        run: pnpm typecheck
-      - name: Test the UI
-        if: runner.os == 'Linux'
-        run: pnpm test
-      # The screens in headless Chromium against the synthetic save; the
-      # committed screenshots are Linux ones (see docs/development.md).
-      - name: Install Chromium for the UI tests
-        if: runner.os == 'Linux'
-        run: pnpm --filter @dsa/desktop exec playwright install --with-deps chromium
+          mise_dir: ${{ runner.temp }}/mise
+      - parallel:
+          # Fails when actions.lock drifts from the workflows or a locked commit no
+          # longer verifies upstream.
+          - name: Verify workflow lockfile
+            if: runner.os == 'Linux'
+            env:
+              GH_TOKEN: ${{ github.token }}
+            run: |
+              gh extension install github/gh-actions-lock --pin v0.5.1
+              gh actions-lock --verify
+          - name: Install WebKitGTK
+            if: runner.os == 'Linux'
+            run: |
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          - name: Install UI dependencies
+            run: pnpm install --frozen-lockfile
+          - name: Format
+            if: runner.os == 'Linux'
+            run: cargo fmt --all --check
+      - name: Cache Cargo with mbx
+        uses: jdx/mr-boxington-action@v1
+      # The desktop crate embeds apps/desktop/dist at compile time, so the UI
+      # is built before Clippy and the tests on both systems.
+      - parallel:
+          - name: Lint
+            if: runner.os == 'Linux'
+            run: pnpm lint
+          - name: Typecheck
+            if: runner.os == 'Linux'
+            run: pnpm typecheck
+          - name: Test the UI
+            if: runner.os == 'Linux'
+            run: pnpm test
+          - name: Build the UI
+            run: pnpm build
+          # The screens in headless Chromium against the synthetic save; the
+          # committed screenshots are Linux ones (see docs/development.md).
+          - name: Install Chromium for the UI tests
+            if: runner.os == 'Linux'
+            run: pnpm --filter @dsa/desktop exec playwright install --with-deps chromium
       - name: UI tests
         if: runner.os == 'Linux'
         run: pnpm test:ui
-      # The desktop crate embeds apps/desktop/dist at compile time, so the UI
-      # is built before Clippy and the tests on both systems.
-      - name: Build the UI
-        run: pnpm build
-      - name: Format
-        if: runner.os == 'Linux'
-        run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets
+        run: mbx clippy --locked --workspace --all-targets
       - name: Test
-        run: cargo test --locked --workspace
+        run: mbx test --locked --workspace
