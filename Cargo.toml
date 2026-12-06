@@ -6,7 +6,7 @@ default-members = ["crates/core", "apps/desktop/src-tauri"]
 [workspace.package]
 version = "0.2.3"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100.1"
 repository = "https://github.com/dysasm/dsawakening-companion"
 
 [workspace.dependencies]
